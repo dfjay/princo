@@ -16,7 +16,7 @@ func TestStore_SaveAndOpen_RoundTrip(t *testing.T) {
 	idPath := filepath.Join(tmp, "key.txt")
 	recipientsPath := filepath.Join(tmp, "recipients")
 
-	identity, err := age.GenerateX25519Identity()
+	identity, err := age.GenerateHybridIdentity()
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(idPath, []byte(identity.String()+"\n"), 0600))
 	require.NoError(t, os.WriteFile(recipientsPath, []byte(identity.Recipient().String()+"\n"), 0644))

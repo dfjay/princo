@@ -19,7 +19,7 @@ func newSecretFixture(t *testing.T) (configPath, keyPath, recipientsPath string)
 	configPath = filepath.Join(tmp, "princo.yaml")
 	require.NoError(t, os.WriteFile(configPath, []byte("princo: v1\n"), 0644))
 
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	require.NoError(t, err)
 	keyPath = filepath.Join(tmp, "key.txt")
 	require.NoError(t, os.WriteFile(keyPath, []byte(id.String()+"\n"), 0600))
