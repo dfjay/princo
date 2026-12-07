@@ -106,6 +106,8 @@ func LoadRecipients(path string) ([]age.Recipient, error) {
 		return nil, fmt.Errorf("open recipients %s: %w", path, err)
 	}
 	defer f.Close()
+	// Keep accepting legacy X25519 recipients from existing configurations.
+	//nolint:staticcheck // ParsePostQuantumRecipients would reject them.
 	recipients, err := age.ParseRecipients(f)
 	if err != nil {
 		return nil, fmt.Errorf("parse recipients: %w", err)

@@ -112,7 +112,7 @@ func ensureIdentity(global *globalFlags, log io.Writer) (string, error) {
 		return "", err
 	}
 	if f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600); err == nil {
-		id, err := age.GenerateX25519Identity()
+		id, err := age.GenerateHybridIdentity()
 		if err == nil {
 			_, err = f.WriteString(id.String() + "\n")
 		}

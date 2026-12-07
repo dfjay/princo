@@ -110,7 +110,7 @@ func TestResolver_RealSops(t *testing.T) {
 
 func TestResolver_SetAge(t *testing.T) {
 	dir := t.TempDir()
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	require.NoError(t, err)
 	keyFile := filepath.Join(dir, "key.txt")
 	require.NoError(t, os.WriteFile(keyFile, []byte(id.String()+"\n"), 0o600))
@@ -147,9 +147,9 @@ func TestResolver_SetAge(t *testing.T) {
 
 func TestResolver_SetRefusesForeignRecipients(t *testing.T) {
 	dir := t.TempDir()
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	require.NoError(t, err)
-	other, err := age.GenerateX25519Identity()
+	other, err := age.GenerateHybridIdentity()
 	require.NoError(t, err)
 	keyFile := filepath.Join(dir, "key.txt")
 	require.NoError(t, os.WriteFile(keyFile, []byte(id.String()+"\n"), 0o600))
@@ -170,7 +170,7 @@ func TestCheckRecipients_Hybrid(t *testing.T) {
 	dir := t.TempDir()
 	id, err := age.GenerateHybridIdentity()
 	require.NoError(t, err)
-	other, err := age.GenerateX25519Identity()
+	other, err := age.GenerateHybridIdentity()
 	require.NoError(t, err)
 	keyFile := filepath.Join(dir, "key.txt")
 	require.NoError(t, os.WriteFile(keyFile, []byte(id.String()+"\n"), 0o600))

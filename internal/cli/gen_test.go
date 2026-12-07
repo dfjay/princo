@@ -288,7 +288,7 @@ func TestInit_ChecksRecipients(t *testing.T) {
 
 	own, err := os.ReadFile(recipientsPath)
 	require.NoError(t, err)
-	other, err := age.GenerateX25519Identity()
+	other, err := age.GenerateHybridIdentity()
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(recipientsPath, []byte("# "+string(own)+other.Recipient().String()+"\n"), 0o644))
 	_, _, err = runIn(t, dir, "init")

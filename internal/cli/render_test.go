@@ -26,7 +26,7 @@ func fixtureDir(t *testing.T) (configPath, keyPath string) {
 	configPath = filepath.Join(tmp, "princo.yaml")
 	require.NoError(t, os.WriteFile(configPath, data, 0o644))
 
-	identity, err := age.GenerateX25519Identity()
+	identity, err := age.GenerateHybridIdentity()
 	require.NoError(t, err)
 	keyPath = filepath.Join(tmp, "key.txt")
 	require.NoError(t, os.WriteFile(keyPath, []byte(identity.String()+"\n"), 0o600))
