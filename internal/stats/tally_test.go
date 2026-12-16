@@ -12,6 +12,16 @@ import (
 
 var t0 = time.UnixMilli(1_790_000_000_000)
 
+func TestExitUserFilter(t *testing.T) {
+	tally := Tally{User: "alice"}
+	now := time.Now()
+	for _, name := range []string{"alice", "alice.home", "alice2.home", "bob.home"} {
+		tally.Add(engineapi.Events{Events: []engineapi.Event{{Type: engineapi.New, ID: name, Conn: &engineapi.Conn{ID: name, User: name}}}}, now)
+	}
+	require.Len(t, tally.conns, 2)
+	require.Contains(t, tally.conns, "alice.home")
+}
+
 func TestTally(t *testing.T) {
 	open := engineapi.Conn{ID: "1", User: "alice", Created: t0, Upload: 100, Download: 1000}
 	closed := engineapi.Conn{ID: "2", User: "alice", Created: t0.Add(-time.Hour), Closed: t0, Upload: 5, Download: 50}

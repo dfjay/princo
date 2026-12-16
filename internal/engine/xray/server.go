@@ -34,7 +34,7 @@ func (e *Engine) RenderServer(f *fleet.Fleet, name string) ([]byte, error) {
 	}
 	// Each user of the monitor's proxy leaves through their node, and
 	// nothing else from it anywhere.
-	var rules []any
+	var rules []map[string]any
 	for _, up := range n.MonitorVia {
 		rules = append(rules, map[string]any{"inboundTag": []any{engine.MonitorInbound}, "user": []any{up.Name}, "outboundTag": engine.MonitorTag(up)})
 	}
@@ -50,21 +50,30 @@ func (e *Engine) RenderServer(f *fleet.Fleet, name string) ([]byte, error) {
 		cfg["dns"] = renderDNS(n.DNS)
 		rules = append(rules, map[string]any{"inboundTag": []any{dnsTag}, "outboundTag": "direct"})
 	}
-	for _, r := range n.Rules {
-		if r.Action == fleet.ActionSniff {
-			continue // the inbounds sniff
-		}
+	serverRules := engine.ServerRules(n, f.RouteAccounts(n))
+	for _, r := range serverRules {
 		tag := "direct"
-		if r.Action == fleet.ActionReject {
+		switch r.Action {
+		case fleet.ActionSniff:
+			continue // the inbounds sniff
+		case fleet.ActionVia:
+			rules = append(rules, map[string]any{"user": r.Users, "outboundTag": r.Via})
+			continue
+		case fleet.ActionReject:
 			tag = "block"
 		}
-		rules = append(rules, compileMatch(r.Match, tag)...)
+		for _, rule := range compileMatch(r.Match, tag) {
+			if len(r.Users) > 0 {
+				rule["user"] = r.Users
+			}
+			rules = append(rules, rule)
+		}
 	}
 	if len(rules) > 0 {
 		routing := map[string]any{"rules": rules}
-		if slices.ContainsFunc(n.Rules, func(r fleet.Rule) bool { return slices.ContainsFunc(r.Match, fleet.Matcher.IsIP) }) {
-			// IP rules see domains' addresses, resolved as rules are matched in
-			// order; connections still go to the domain.
+		if slices.ContainsFunc(serverRules, func(r engine.ServerRule) bool { return slices.ContainsFunc(r.Match, fleet.Matcher.IsIP) }) {
+			// Include generated private-address guards even without user IP
+			// rules. The gateway still receives the original domain.
 			routing["domainStrategy"] = "IPOnDemand"
 		}
 		cfg["routing"] = routing
@@ -162,9 +171,7 @@ func serverInbounds(f *fleet.Fleet, n *fleet.Node) []any {
 func serverOutbounds(f *fleet.Fleet, n *fleet.Node) []any {
 	out := egressOutbounds(n)
 	for _, up := range n.MonitorVia {
-		o := realityOutbound(up, n.MonitorUUID)
-		o["tag"] = engine.MonitorTag(up)
-		out = append(out, o)
+		out = append(out, realityOutbound(up, n.MonitorUUID, engine.MonitorTag(up)))
 	}
 	return out
 }
@@ -178,18 +185,43 @@ func egressOutbounds(n *fleet.Node) []any {
 		direct["streamSettings"] = map[string]any{"sockopt": map[string]any{"domainStrategy": "Use" + ip}}
 	}
 	block := map[string]any{"protocol": "blackhole", "tag": "block"}
-	switch n.Egress.Kind {
-	case fleet.EgressWarp:
-		warp := warpOutbound(n.Warp)
-		if ip != "" {
-			warp["targetStrategy"] = "Force" + ip
+	var out []any
+	egresses := n.Egresses()
+	for _, e := range egresses {
+		switch e.Kind {
+		case fleet.EgressDirect:
+			out = append(out, direct)
+		case fleet.EgressWarp:
+			warp := warpOutbound(n.Warp)
+			if ip != "" {
+				warp["targetStrategy"] = "Force" + ip
+			}
+			out = append(out, warp)
+		case fleet.EgressNode:
+			out = append(out, realityOutbound(e.Node, e.Chain.UUID, engine.EgressTag(n, e)))
+		case fleet.EgressProxy:
+			out = append(out, proxyOutbound(e.Proxy, engine.EgressTag(n, e)))
 		}
-		return []any{warp, direct, block}
-	case fleet.EgressNode:
-		return []any{realityOutbound(n.Egress.Node, n.ChainUUID), direct, block}
-	default:
-		return []any{direct, block}
 	}
+	if !slices.Contains(egresses, fleet.Egress{Kind: fleet.EgressDirect}) {
+		out = append(out, direct)
+	}
+	return append(out, block)
+}
+
+func proxyOutbound(p *fleet.Proxy, tag string) map[string]any {
+	settings := map[string]any{"address": p.Host, "port": p.Port}
+	if p.Username != "" {
+		settings["user"], settings["pass"] = p.Username, p.Password
+	}
+	o := map[string]any{"protocol": fleet.ProxyHTTP, "tag": tag, "settings": settings}
+	switch p.Type {
+	case fleet.ProxyHTTPS:
+		o["streamSettings"] = map[string]any{"security": "tls", "tlsSettings": map[string]any{"serverName": p.Host}}
+	case fleet.ProxySOCKS5:
+		o["protocol"] = "socks"
+	}
+	return o
 }
 
 // transports are the streamSettings of each kind, without their security;
@@ -250,7 +282,7 @@ func checkReality(n *fleet.Node) error {
 
 // realityOutbound connects n to up's VLESS-Reality inbound as uuid, by the
 // transport of up's that xray takes: fleet.Build checked there is one.
-func realityOutbound(up *fleet.Node, uuid string) map[string]any {
+func realityOutbound(up *fleet.Node, uuid, tag string) map[string]any {
 	r := up.Reality
 	t, _ := up.Dial(engineName)
 	settings := map[string]any{
@@ -272,7 +304,7 @@ func realityOutbound(up *fleet.Node, uuid string) map[string]any {
 	}
 	return map[string]any{
 		"protocol":       "vless",
-		"tag":            fleet.MemberID(up, t.Protocol()),
+		"tag":            tag,
 		"settings":       settings,
 		"streamSettings": stream,
 	}

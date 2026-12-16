@@ -3,6 +3,7 @@ package xray
 import (
 	"encoding/json"
 	"flag"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,6 +41,83 @@ func TestGolden(t *testing.T) {
 			require.JSONEq(t, string(want), string(got))
 		})
 	}
+}
+
+func TestExits(t *testing.T) {
+	f := fleettest.WithExits(t, fixture)
+	data, err := New().RenderServer(f, "fi")
+	require.NoError(t, err)
+	xrayCheck(t, data)
+	var cfg map[string]any
+	require.NoError(t, json.Unmarshal(data, &cfg))
+	out := cfg["outbounds"].([]any)
+	require.Equal(t, "warp", out[0].(map[string]any)["tag"])
+	require.Equal(t, map[string]any{
+		"tag": "proxy:home", "protocol": "socks",
+		"settings": map[string]any{"address": "home.example.net", "port": float64(1080), "user": "test-login", "pass": "test-pass"},
+	}, out[1])
+	require.Equal(t, "tls", out[2].(map[string]any)["streamSettings"].(map[string]any)["security"])
+	require.Equal(t, "http", out[3].(map[string]any)["protocol"])
+	require.Len(t, out, 7, "named and primary WARP share one outbound")
+	hop := out[5].(map[string]any)
+	require.Equal(t, "de/reality:warp", hop["tag"])
+	chainID := func(from, exit string) string {
+		t.Helper()
+		node, _ := f.Node(from)
+		for _, x := range node.Exits {
+			if x.Name == exit {
+				require.NotEmpty(t, x.Egress.Chain.UUID)
+				return x.Egress.Chain.UUID
+			}
+		}
+		t.Fatalf("no exit %s:%s", from, exit)
+		return ""
+	}
+	require.Equal(t, chainID("fi", "via-de"), hop["settings"].(map[string]any)["id"])
+	routing := cfg["routing"].(map[string]any)
+	require.Equal(t, "IPOnDemand", routing["domainStrategy"], "the named proxy guard is the only IP rule")
+	rules := routing["rules"].([]any)
+	home := []any{"alice.home", "chain:relay:home"}
+	require.Contains(t, rules, map[string]any{"user": home, "network": "udp", "outboundTag": "block"})
+	require.Contains(t, rules, map[string]any{"user": home, "outboundTag": "proxy:home"})
+	require.Contains(t, rules, map[string]any{"user": []any{"alice.via-de"}, "outboundTag": "de/reality:warp"})
+	require.Contains(t, rules, map[string]any{"user": []any{"alice"}, "port": "80", "outboundTag": "direct"})
+	n, _ := f.Node("fi")
+	u, _ := f.User("alice")
+	for _, in := range cfg["inbounds"].([]any) {
+		settings := in.(map[string]any)["settings"].(map[string]any)
+		hop := map[string]any{"id": chainID("relay", "fi-home"), "flow": vision, "email": "chain:relay:home"}
+		if in.(map[string]any)["tag"] == "vless-reality-in" {
+			require.Contains(t, settings["clients"], hop)
+		} else {
+			require.NotContains(t, fmt.Sprint(settings["clients"]), hop["id"])
+		}
+		require.Equal(t, "alice.home", settings["clients"].([]any)[1].(map[string]any)["email"])
+		require.Equal(t, u.Accounts(n)[1].UUID, settings["clients"].([]any)[1].(map[string]any)["id"])
+	}
+}
+
+func TestPrimaryProxyWithoutUserRules(t *testing.T) {
+	f := edgeFleet(t)
+	n, _ := f.Node("a")
+	n.Egress = fleet.Egress{Kind: fleet.EgressProxy, Proxy: &fleet.Proxy{Name: "home", Type: fleet.ProxyHTTP, Host: "gateway.example.com", Port: 3128}}
+	data, err := New().RenderServer(f, n.Name)
+	require.NoError(t, err)
+	xrayCheck(t, data)
+	var cfg struct {
+		Routing struct {
+			DomainStrategy string
+			Rules          []struct {
+				IP          []string
+				OutboundTag string
+			}
+		}
+	}
+	require.NoError(t, json.Unmarshal(data, &cfg))
+	require.Equal(t, "IPOnDemand", cfg.Routing.DomainStrategy)
+	guard := cfg.Routing.Rules[1] // after the node's DNS
+	require.Equal(t, "block", guard.OutboundTag)
+	require.Contains(t, guard.IP, "127.0.0.0/8")
 }
 
 func TestRuleSets(t *testing.T) {
@@ -309,7 +387,7 @@ func TestRenderServer_DialsTransports(t *testing.T) {
 				ServerName: "s.example.com", ShortID: "01", PublicKey: "x1UdIXGj0boXzk96E0ZBwNxdTvF-YwsK4XGVqVhvfFc",
 				Transports: []fleet.Transport{tc.transport},
 			}}
-			fi.Egress, fi.ChainUUID = fleet.Egress{Kind: fleet.EgressNode, Node: up}, "755f7363-f3ff-4523-b419-f2e71e80e7fd"
+			fi.Egress = fleet.Egress{Kind: fleet.EgressNode, Node: up, Chain: fleet.Account{UUID: "755f7363-f3ff-4523-b419-f2e71e80e7fd"}}
 			data, err := New().RenderServer(f, "fi")
 			require.NoError(t, err)
 			var cfg map[string]any
@@ -396,7 +474,7 @@ func xrayNodes(f *fleet.Fleet) []*fleet.Node {
 func TestCompileMatch_Private(t *testing.T) {
 	rules := compileMatch([]fleet.Matcher{{Kind: fleet.MatchIP, Value: "private"}}, "block")
 	require.Len(t, rules, 1)
-	ips := rules[0].(map[string]any)["ip"].([]string)
+	ips := rules[0]["ip"].([]string)
 	require.Contains(t, ips, "10.0.0.0/8")
 	require.Contains(t, ips, "fc00::/7")
 	require.Empty(t, New().RuleSets([]byte(`{"ip": ["10.0.0.0/8"]}`)))

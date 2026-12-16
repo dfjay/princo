@@ -26,9 +26,16 @@ func secretChannel(name, field string) string { return "monitor/" + name + "/" +
 func secretUserUUID(user string) string       { return "users/" + user }
 func secretReality(node string) string        { return "nodes/" + node + "/reality" }
 func secretWarp(node, field string) string    { return "nodes/" + node + "/warp/" + field }
-func secretChainUUID(node string) string      { return "nodes/" + node + "/chain" }
-func secretAPI(node string) string            { return "nodes/" + node + "/api" }
-func secretMonitorUUID(node string) string    { return "nodes/" + node + "/monitor" }
+
+func secretChainUUID(node, upstream, exit string) string {
+	if exit == "" {
+		return "nodes/" + node + "/chain"
+	}
+	return "nodes/" + node + "/chains/" + upstream + "/" + exit
+}
+
+func secretAPI(node string) string         { return "nodes/" + node + "/api" }
+func secretMonitorUUID(node string) string { return "nodes/" + node + "/monitor" }
 
 // engineProtocols are the protocols each engine serves; engineTransports
 // are the ways into reality.
@@ -69,9 +76,11 @@ func Build(cfg *config.Config, sec secrets.Getter) (*Fleet, error) {
 	b.nodes()
 	b.egress()
 	b.users()
+	b.exitUsers()
 	b.subscription()
 	b.certificates()
 	b.monitor()
+	b.checkChains()
 	b.realityNames()
 	b.ruleData()
 	b.client()
@@ -337,67 +346,6 @@ func (b *builder) xrayLimits(where string, n *Node) {
 	}
 }
 
-// egress resolves each node's way out, once every node exists.
-func (b *builder) egress() {
-	// chains are the nodes' upstreams as written, valid or not.
-	chains := map[*Node]*Node{}
-	for _, n := range b.f.Nodes {
-		c, _ := b.cfg.Nodes.Get(n.Name)
-		where := "nodes." + n.Name
-		egress := cmp.Or(c.Egress, b.cfg.Defaults.Egress, "direct")
-		switch egress {
-		case "direct":
-			n.Egress = Egress{Kind: EgressDirect}
-		case "warp":
-			n.Egress = Egress{Kind: EgressWarp}
-			w := deref(c.Warp)
-			n.Warp = &Warp{
-				PrivateKey: b.secret(where+".warp.private_key", w.PrivateKey, secretWarp(n.Name, "private_key"), SecretExternal),
-				IPv4:       b.secret(where+".warp.ipv4", w.IPv4, secretWarp(n.Name, "ipv4"), SecretExternal),
-				IPv6:       b.secret(where+".warp.ipv6", w.IPv6, secretWarp(n.Name, "ipv6"), SecretExternal),
-				Reserved:   w.Reserved,
-			}
-			if w.Reserved != nil && (len(w.Reserved) != 3 || slices.ContainsFunc(w.Reserved, func(v int) bool { return v < 0 || v > 255 })) {
-				b.errorf("%s.warp.reserved: want 3 bytes, e.g. [12, 34, 56]", where)
-			}
-			var ok bool
-			if n.Warp.Host, n.Warp.Port, ok = hostPort(cmp.Or(w.Endpoint, DefaultWarpEndpoint)); !ok {
-				b.errorf("%s.warp.endpoint: want host:port, e.g. engage.cloudflareclient.com:4500", where)
-			}
-		default:
-			up, ok := b.f.nodes[egress]
-			if ok {
-				chains[n] = up
-			}
-			switch {
-			case !ok:
-				b.errorf("%s.egress: %q is not warp, direct or a node", where, egress)
-			case up == n:
-				b.errorf("%s.egress: a node can't chain to itself", where)
-			case up.Reality == nil:
-				b.errorf("%s.egress: chain upstream %s needs reality", where, egress)
-			case len(up.Dials(n.Engine)) == 0 && engineTransports[n.Engine] != nil:
-				b.errorf("%s.egress: engine %s can't connect to chain upstream %s, which serves reality over %s alone", where, n.Engine, egress, kinds(up.Reality.Transports))
-			default:
-				n.Egress = Egress{Kind: EgressNode, Node: up}
-				n.ChainUUID = b.secret(where+".egress", nil, secretChainUUID(n.Name), SecretUUID)
-			}
-		}
-	}
-	// Chains must end somewhere: as princo.yaml has them, so that a hop
-	// refused for another reason doesn't hide a loop until it is fixed.
-	for _, n := range b.f.Nodes {
-		seen := map[*Node]bool{}
-		for m := n; chains[m] != nil && chains[m] != m; m = chains[m] {
-			if seen[m] {
-				b.errorf("nodes.%s.egress: chain loops back to %s", n.Name, m.Name)
-				break
-			}
-			seen[m] = true
-		}
-	}
-}
-
 // monitor resolves monitor: and gives the nodes whose WARP it checks their
 // engine's API, once egress is known.
 func (b *builder) monitor() {
@@ -490,8 +438,8 @@ func (b *builder) channel(where, name string, c config.Channel) Channel {
 		unused("url", c.URL != nil)
 		out.Telegram = &Telegram{
 			API:   strings.TrimSuffix(cmp.Or(c.API, DefaultTelegramAPI), "/"),
-			Token: b.filled(where+".token", c.Token, secretChannel(name, "token")),
-			Chat:  b.filled(where+".chat", c.Chat, secretChannel(name, "chat")),
+			Token: b.filled(where+".token", c.Token, secretChannel(name, "token"), SecretExternal),
+			Chat:  b.filled(where+".chat", c.Chat, secretChannel(name, "chat"), SecretExternal),
 		}
 		if u, err := url.Parse(out.Telegram.API); err != nil || u.Scheme != "https" || u.Host == "" || u.RawQuery != "" || u.ForceQuery || strings.Contains(out.Telegram.API, "#") {
 			b.errorf("%s.api: want an https:// URL, got %q", where, c.API)
@@ -500,7 +448,7 @@ func (b *builder) channel(where, name string, c config.Channel) Channel {
 		unused("token", c.Token != nil)
 		unused("chat", c.Chat != nil)
 		unused("api", c.API != "")
-		out.Webhook = &Webhook{URL: b.filled(where+".url", c.URL, secretChannel(name, "url"))}
+		out.Webhook = &Webhook{URL: b.filled(where+".url", c.URL, secretChannel(name, "url"), SecretExternal)}
 		// Unless it is a placeholder: princo plan has no secrets.
 		if v := out.Webhook.URL; v != "" && len(secrets.Placeholders([]byte(v))) == 0 {
 			if u, err := url.Parse(v); err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" {
@@ -526,10 +474,10 @@ func (b *builder) channel(where, name string, c config.Channel) Channel {
 	return out
 }
 
-// filled resolves a secret from outside princo that mustn't be empty.
-func (b *builder) filled(where string, ref *secrets.SecretOrPlain, convention string) string {
+// filled resolves a secret that mustn't be empty.
+func (b *builder) filled(where string, ref *secrets.SecretOrPlain, convention string, kind SecretKind) string {
 	errs := len(b.errs)
-	v := b.secret(where, ref, convention, SecretExternal)
+	v := b.secret(where, ref, convention, kind)
 	if v == "" && len(b.errs) == errs {
 		b.errorf("%s: is empty", where)
 	}
@@ -830,15 +778,17 @@ func (b *builder) profileNames(u *User, reported map[string]bool) {
 	links := map[string]string{}
 	for _, n := range u.Nodes {
 		offered := n.ClientProtocols()
-		for _, p := range n.LinkProtocols() {
-			id, name := MemberID(n, p), u.Client.Name(u, n, p)
-			if other, ok := links[name]; ok {
-				clash(id, name, other)
-			} else {
-				links[name] = id
-			}
-			if other, ok := selectors[name]; ok && slices.Contains(offered, p) {
-				clash(id, name, other)
+		for _, a := range u.Accounts(n) {
+			for _, p := range n.LinkProtocols() {
+				id, name := a.ID(n, p), a.Label(u, n, p)
+				if other, ok := links[name]; ok {
+					clash(id, name, other)
+				} else {
+					links[name] = id
+				}
+				if other, ok := selectors[name]; ok && slices.Contains(offered, p) {
+					clash(id, name, other)
+				}
 			}
 		}
 	}
@@ -847,14 +797,15 @@ func (b *builder) profileNames(u *User, reported map[string]bool) {
 // hasMembers reports whether u's profile has group g: some node of u's
 // in it offers the profile a protocol.
 func hasMembers(u *User, g Group) bool {
-	return slices.ContainsFunc(u.Nodes, func(n *Node) bool { return g.Members.Matches(n) && len(n.ClientProtocols()) > 0 })
+	return slices.ContainsFunc(u.Nodes, func(n *Node) bool { return len(g.Accounts(u, n)) > 0 && len(n.ClientProtocols()) > 0 })
 }
 
 // unusableGroups reports the groups whose nodes of u's all serve only
 // what the profile can't use, as reality over xhttp alone. Such a group
 // gives way to its fallback and in the end to direct, like one without
 // nodes, but u was given nodes for it: direct must be asked for, by a
-// fallback that leads there or to a group u has members in.
+// fallback that leads there or to a group u has members in. Apply the same
+// check to explicit exit lists when none of the exits is accessible.
 func (b *builder) unusableGroups(u *User) {
 	groups := map[string]Group{}
 	for _, g := range u.Client.Groups {
@@ -867,7 +818,7 @@ func (b *builder) unusableGroups(u *User) {
 				unusable = append(unusable, n.Name)
 			}
 		}
-		if len(unusable) == 0 || hasMembers(u, g) {
+		if hasMembers(u, g) || len(unusable) == 0 && len(g.Exits) == 0 {
 			continue
 		}
 		// As the renderer resolves it; a loop ends nowhere.
@@ -878,6 +829,10 @@ func (b *builder) unusableGroups(u *User) {
 			next = to.Fallback
 		}
 		if !leads {
+			if len(g.Exits) > 0 {
+				b.errorf("users.%s: group %s has no accessible exits; set an explicit fallback", u.Name, g.Name)
+				continue
+			}
 			b.errorf("users.%s: group %s has only nodes the profile can't use (%s), which serve no protocol %s speaks, and would go direct; give the user another node, or the group a fallback that leads to direct or to a group the user has nodes in",
 				u.Name, g.Name, strings.Join(unusable, ", "), ClientEngine)
 		}
@@ -897,6 +852,19 @@ func (b *builder) buildClient(where string, c config.Client) Client {
 		sel, err := parseSelector(g.Nodes)
 		if err != nil {
 			b.errorf("%s.nodes: %w", w, err)
+		}
+		if g.Exits != nil && len(g.Exits) == 0 {
+			b.errorf("%s.exits: empty list", w)
+		}
+		for i, name := range g.Exits {
+			if slices.Contains(g.Exits[:i], name) {
+				b.errorf("%s.exits: duplicate exit %q", w, name)
+			}
+			if name != "default" && !slices.ContainsFunc(b.f.Nodes, func(n *Node) bool {
+				return sel.Matches(n) && n.exit(name) != nil
+			}) {
+				b.errorf("%s.exits: no selected node offers exit %q", w, name)
+			}
 		}
 		var relay *Selector
 		if g.Relay != "" {
@@ -926,13 +894,14 @@ func (b *builder) buildClient(where string, c config.Client) Client {
 			b.errorf("%s.default: direct needs include_direct: true", w)
 		}
 		if !slices.Contains([]string{"first", "auto", "direct"}, def) && err == nil {
-			if why := b.notMember(def, sel, relay); why != "" {
+			if why := b.notMember(def, sel, relay, g.Exits); why != "" {
 				b.errorf("%s.default: want first, auto, direct or a member of the group such as fr/reality or fr/reality@ru; %q %s", w, def, why)
 			}
 		}
 		out.Groups = append(out.Groups, Group{
 			Name:          name,
 			Members:       sel,
+			Exits:         g.Exits,
 			Relay:         relay,
 			Default:       def,
 			IncludeDirect: g.IncludeDirect,
@@ -984,12 +953,13 @@ func (b *builder) label(where, label string) string {
 
 // notMember says why no user has id as a member of a group of members,
 // offered through relays, or "" when those with its nodes do.
-func (b *builder) notMember(id string, members Selector, relays *Selector) string {
+func (b *builder) notMember(id string, members Selector, relays *Selector, exits []string) string {
 	straight, via, relayed := strings.Cut(id, "@")
 	name, protocol, ok := strings.Cut(straight, "/")
 	if !ok {
 		return "isn't <node>/<protocol>"
 	}
+	protocol, exit, named := strings.Cut(protocol, ":")
 	n, ok := b.f.nodes[name]
 	switch {
 	case !ok:
@@ -998,6 +968,9 @@ func (b *builder) notMember(id string, members Selector, relays *Selector) strin
 		return "is of a node the group's nodes leave out"
 	case !slices.Contains(n.ClientProtocols(), protocol):
 		return fmt.Sprintf("is no protocol node %s offers profiles (%s)", name, cmp.Or(strings.Join(n.ClientProtocols(), ", "), "none"))
+	case named && (!slices.Contains(exits, exit) || n.exit(exit) == nil),
+		!named && len(exits) > 0 && !slices.Contains(exits, "default"):
+		return "uses an exit the group doesn't offer"
 	case !relayed:
 		return ""
 	}

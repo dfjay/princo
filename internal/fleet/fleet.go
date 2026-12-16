@@ -4,6 +4,7 @@ package fleet
 
 import (
 	"cmp"
+	"iter"
 	"slices"
 	"strings"
 	"time"
@@ -49,15 +50,18 @@ func (f *Fleet) UsersOf(n *Node) []*User {
 	return out
 }
 
-// ChainsInto returns the nodes whose egress is n, sorted by name.
-func (f *Fleet) ChainsInto(n *Node) []*Node {
-	var out []*Node
-	for _, m := range f.Nodes {
-		if m.Egress.Node == n {
-			out = append(out, m)
+// chainsInto yields each distinct hop to n, in source and exit order.
+// Several exits of a node may share a hop or take different paths on n.
+func (f *Fleet) chainsInto(n *Node) iter.Seq2[*Node, Account] {
+	return func(yield func(*Node, Account) bool) {
+		for _, m := range f.Nodes {
+			for _, e := range m.Egresses() {
+				if e.Node == n && !yield(m, e.Chain) {
+					return
+				}
+			}
 		}
 	}
-	return out
 }
 
 // Node is one server.
@@ -76,10 +80,9 @@ type Node struct {
 	Naive     *Naive
 
 	Egress Egress
-	// Warp holds the WARP credentials when Egress is EgressWarp.
+	Exits  []Exit
+	// Warp is shared by all exits that use it.
 	Warp *Warp
-	// ChainUUID is this node's identity on its upstream when Egress.Node is set.
-	ChainUUID string
 	// MonitorVia are the nodes this one sends its monitor's reports
 	// through, to any channel, sorted by name. MonitorUUID is its identity
 	// there, and the password of its own proxy to them.
@@ -197,7 +200,7 @@ const (
 // MonitorsWarp tells whether the monitor checks n's WARP, which takes an
 // engine with an API: sing-box.
 func (f *Fleet) MonitorsWarp(n *Node) bool {
-	return f.Monitor != nil && n.Egress.Kind == EgressWarp && n.Engine == "sing-box"
+	return f.Monitor != nil && n.Warp != nil && n.Engine == "sing-box"
 }
 
 // Reaches lists the nodes n checks that it reaches, sorted by name: those
@@ -395,12 +398,14 @@ func (n *Node) Dial(engine string) (Transport, bool) {
 	return ts[0], true
 }
 
-// Upstreams are the nodes n connects to by Reality: its chain's next hop,
+// Upstreams are the nodes n connects to by Reality: its chains' next hops,
 // then those its monitor reports through.
 func (n *Node) Upstreams() []*Node {
 	var out []*Node
-	if up := n.Egress.Node; up != nil {
-		out = append(out, up)
+	for _, e := range n.Egresses() {
+		if e.Node != nil && !slices.Contains(out, e.Node) {
+			out = append(out, e.Node)
+		}
 	}
 	return append(out, n.MonitorVia...)
 }
@@ -423,27 +428,25 @@ func ServesTogether(engine string, ts []Transport) bool {
 	}
 }
 
-// Account is who logs in to a node's Reality inbound.
+// Account is one identity on a node. A named exit has its own identity.
 type Account struct {
 	Name string
 	UUID string
+	Exit string // empty for the default account
 }
 
 // Accounts lists who connects to n by t: its users, then the chain hops
 // and the monitors of the nodes that reach it by t. Those log in like
 // users, as no user can be named.
 func (f *Fleet) Accounts(n *Node, t Transport) []Account {
-	var out []Account
-	for _, u := range f.UsersOf(n) {
-		out = append(out, Account{Name: u.Name, UUID: u.UUID})
-	}
+	out := f.UserAccounts(n)
 	by := func(m *Node) bool {
 		d, ok := n.Dial(m.Engine)
 		return ok && d.Kind == t.Kind
 	}
-	for _, m := range f.ChainsInto(n) {
+	for m, account := range f.chainsInto(n) {
 		if by(m) {
-			out = append(out, Account{Name: "chain:" + m.Name, UUID: m.ChainUUID})
+			out = append(out, account)
 		}
 	}
 	for _, m := range f.MonitorsInto(n) {
@@ -486,11 +489,14 @@ const (
 	EgressWarp
 	// EgressNode forwards to another node over VLESS-Reality: a chain hop.
 	EgressNode
+	EgressProxy
 )
 
 type Egress struct {
-	Kind EgressKind
-	Node *Node // for EgressNode
+	Kind  EgressKind
+	Node  *Node   // for EgressNode
+	Chain Account // identity on Node; Exit selects its route
+	Proxy *Proxy  // for EgressProxy
 }
 
 // Passthrough hands TLS connections for Host on TCP 443 to Target.
@@ -590,6 +596,7 @@ type Group struct {
 	Name string
 	// Members selects nodes by tag.
 	Members Selector
+	Exits   []string // in selector order, including "default" when requested
 	// Relay selects the nodes each member is also offered through, the
 	// client connecting to the member inside its connection to the relay;
 	// nil for none.

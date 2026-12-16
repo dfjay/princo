@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"net/netip"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/dfjay/princo/internal/engineapi"
@@ -58,7 +59,9 @@ func (t *Tally) Add(e engineapi.Events, now time.Time) {
 			if t.Window && first && !ev.Conn.Closed.IsZero() {
 				continue // closed before the window
 			}
-			if t.User != "" && ev.Conn.User != t.User {
+			// Named exits log in as user.exit. Keep their rows separate,
+			// but include them when filtering by the owning user.
+			if t.User != "" && ev.Conn.User != t.User && !strings.HasPrefix(ev.Conn.User, t.User+".") {
 				continue
 			}
 			c = &tracked{Conn: *ev.Conn}

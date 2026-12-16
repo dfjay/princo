@@ -212,6 +212,100 @@ func TestClientGroups(t *testing.T) {
 	}
 }
 
+func TestExits(t *testing.T) {
+	f := fleettest.WithExits(t, fixture)
+	e := New()
+	node := renderJSON(t, e.RenderServer, f, "de")
+	out := outboundsByTag(t, node)
+	require.Equal(t, map[string]any{
+		"type": "socks", "tag": "proxy:home", "server": "home.example.net", "server_port": float64(1080),
+		"username": "test-login", "password": "test-pass", "version": "5", "network": "tcp",
+	}, out["proxy:home"], "the gateway is dialed directly, not through WARP")
+	require.Equal(t, map[string]any{"enabled": true, "server_name": "tls.example.net"}, out["proxy:tls"]["tls"])
+	require.NotContains(t, out["proxy:plain"], "tls")
+	require.NotContains(t, out["proxy:plain"], "username")
+	route := node["route"].(map[string]any)
+	require.Equal(t, "warp", route["final"])
+	rules := route["rules"].([]any)
+	users := []any{"alice.home", "chain:relay:home"}
+	require.Contains(t, rules, map[string]any{"auth_user": users, "network": "udp", "action": "reject"})
+	require.Contains(t, rules, map[string]any{"auth_user": users, "action": "route", "outbound": "proxy:home"})
+	for _, rule := range rules {
+		r := rule.(map[string]any)
+		if r["action"] == "resolve" || r["outbound"] == "direct" {
+			require.NotEmpty(t, r["auth_user"])
+			require.NotContains(t, r["auth_user"], "alice.home")
+			require.NotContains(t, r["auth_user"], "chain:relay:home")
+		}
+	}
+	primary := renderJSON(t, e.RenderServer, f, "us")
+	require.Equal(t, "proxy:home", primary["route"].(map[string]any)["final"])
+	require.NotContains(t, primary, "endpoints")
+	require.Contains(t, primary["route"].(map[string]any)["rules"], map[string]any{"network": "udp", "action": "reject"})
+
+	// A gateway that does support UDP loses both TCP-only restrictions.
+	us, _ := f.Node("us")
+	us.Egress.Proxy.UDP = true
+	udp := renderJSON(t, e.RenderServer, f, "us")
+	require.NotContains(t, outboundsByTag(t, udp)["proxy:home"], "network")
+	require.NotContains(t, udp["route"].(map[string]any)["rules"], map[string]any{"network": "udp", "action": "reject"})
+
+	alice := outboundsByTag(t, renderJSON(t, client(e, engine.AnyPlatform), f, "alice"))
+	bob := outboundsByTag(t, renderJSON(t, client(e, engine.AnyPlatform), f, "bob"))
+	require.NotContains(t, bob, "de-reality · home")
+	require.NotContains(t, bob, "paid")
+	require.Equal(t, "de-reality · home@relay", alice["select"]["default"])
+	require.Equal(t, []any{"de-reality · home", "de-hysteria2 · home", "de-naive · home", "fi-reality · home"}, alice["paid"]["outbounds"])
+	require.Equal(t, "relay-reality", alice["de-reality · home@relay"]["detour"])
+	id := alice["de-reality · home"]["uuid"]
+	require.NotEmpty(t, id)
+	require.NotEqual(t, alice["de-reality"]["uuid"], id)
+	require.Equal(t, id, alice["de-reality · home@relay"]["uuid"])
+	require.Equal(t, id, alice["de-hysteria2 · home"]["password"])
+	require.Equal(t, id, alice["de-naive · home"]["password"])
+	require.Equal(t, "alice.home", alice["de-naive · home"]["username"])
+	for _, in := range node["inbounds"].([]any) {
+		accounts := in.(map[string]any)["users"].([]any)
+		found := false
+		for _, raw := range accounts {
+			account := raw.(map[string]any)
+			require.NotEqual(t, "bob.home", account["name"])
+			require.NotEqual(t, "bob.home", account["username"])
+			if account["name"] == "alice.home" || account["username"] == "alice.home" {
+				require.True(t, account["uuid"] == id || account["password"] == id)
+				found = true
+			}
+		}
+		require.True(t, found)
+	}
+}
+
+func TestNamedChain(t *testing.T) {
+	f := fleettest.WithExits(t, fixture)
+	e := New()
+	relay := renderJSON(t, e.RenderServer, f, "relay")
+	out := outboundsByTag(t, relay)
+	id := out["de/reality:home"]["uuid"]
+	require.NotEmpty(t, id)
+	require.NotEqual(t, out["de/reality"]["uuid"], id)
+	require.Equal(t, out["de/reality"]["server"], out["de/reality:home"]["server"])
+	require.Contains(t, relay["route"].(map[string]any)["rules"], map[string]any{
+		"auth_user": []any{"alice.de-home"}, "action": "route", "outbound": "de/reality:home",
+	})
+	de := renderJSON(t, e.RenderServer, f, "de")
+	for _, raw := range de["inbounds"].([]any) {
+		in := raw.(map[string]any)
+		if in["type"] == "vless" {
+			require.Contains(t, in["users"], map[string]any{"name": "chain:relay:home", "uuid": id, "flow": vision})
+		} else {
+			require.NotContains(t, fmt.Sprint(in["users"]), id)
+		}
+	}
+	rules := de["route"].(map[string]any)["rules"].([]any)
+	require.Contains(t, rules, map[string]any{"auth_user": []any{"alice.warp", "bob.warp", "chain:fi:warp"}, "action": "route", "outbound": "warp"})
+	require.Contains(t, rules, map[string]any{"auth_user": []any{"alice", "bob", "chain:relay"}, "port": []any{float64(80)}, "action": "route", "outbound": "direct"})
+}
+
 // TestClientRelay offers a group's members through its relay nodes: inside
 // the user's connection to the relay, as the user, over Reality.
 func TestClientRelay(t *testing.T) {
@@ -301,6 +395,16 @@ func TestSingBoxCheck(t *testing.T) {
 	for _, u := range f.Users {
 		t.Run("client-"+u.Name, func(t *testing.T) { check(t, renderJSON(t, client(e, engine.AnyPlatform), f, u.Name)) })
 	}
+	t.Run("exits", func(t *testing.T) {
+		f := fleettest.WithExits(t, fixture)
+		// With WARP only as a named exit it still needs its endpoint.
+		de, _ := f.Node("de")
+		de.Egress = fleet.Egress{Kind: fleet.EgressDirect}
+		for _, name := range []string{"de", "us", "relay"} {
+			check(t, renderJSON(t, e.RenderServer, f, name))
+		}
+		check(t, renderJSON(t, client(e, engine.AnyPlatform), f, "alice"))
+	})
 	t.Run("client-relayed", func(t *testing.T) {
 		check(t, renderJSON(t, func(f *fleet.Fleet, user string) ([]byte, error) {
 			return e.RenderClient(f, user, engine.AnyPlatform, "subs.example.org")
@@ -350,6 +454,39 @@ func TestClientOverride(t *testing.T) {
 	}
 	require.Equal(t, "direct", final("bob"), "bob's own profile")
 	require.Equal(t, "select", final("alice"))
+}
+
+func TestClientChainIPv6(t *testing.T) {
+	f := fleettest.WithExits(t, fixture)
+	alice, _ := f.User("alice")
+	relay, _ := f.Node("relay")
+	de, _ := f.Node("de")
+	fi, _ := f.Node("fi")
+	// Follow relay:upstream -> de:default -> fi:home. Other accounts
+	// on relay must keep their own IPv6 behavior.
+	de.Egress = fleet.Egress{Kind: fleet.EgressNode, Node: fi, Chain: fleet.Account{Exit: "home"}}
+	de.Rules = nil
+	relay.IPv6, fi.IPv6 = true, false
+	own := fleet.Client{Groups: []fleet.Group{{Name: "path", Members: fleet.Selector{Tag: "domestic"}}}, Final: "path"}
+	alice.Client = &own
+	check := func(exit string, refuse bool) {
+		t.Helper()
+		own.Groups[0].Exits = []string{exit}
+		cfg := renderJSON(t, client(New(), engine.AnyPlatform), f, "alice")
+		dns, _ := cfg["dns"].(map[string]any)
+		rules, _ := dns["rules"].([]any)
+		if refuse {
+			require.Contains(t, rules, map[string]any{"action": "predefined", "query_type": []any{"AAAA"}}, exit)
+		} else {
+			require.Empty(t, rules, exit)
+		}
+	}
+	check("upstream", true)
+	check("default", false)
+	check("de-home", false)
+	relay.IPv6, fi.IPv6 = false, true
+	check("upstream", false)
+	check("default", true)
 }
 
 // Direct traffic has the IPv6 of the network the device is on: the profile

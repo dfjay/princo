@@ -160,6 +160,13 @@ func newUserRemoveCommand(global *globalFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			for node, c := range cfg.Nodes.All() {
+				for exit, x := range c.Exits.All() {
+					if slices.Contains(x.Users.Names, name) {
+						return fmt.Errorf("remove %s from nodes.%s.exits.%s.users before deleting the user", name, node, exit)
+					}
+				}
+			}
 			// The UUID goes first: if that fails, the user is still there to retry.
 			restore := func() error { return nil }
 			if u, ok := g.userUUID(name); ok {

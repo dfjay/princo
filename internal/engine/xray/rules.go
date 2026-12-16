@@ -34,7 +34,7 @@ var privateCIDRs = []string{
 
 // compileMatch turns ORed matchers into xray rules to outbound tag. xray
 // ANDs the fields of a rule, so each field gets a rule of its own.
-func compileMatch(match []fleet.Matcher, tag string) []any {
+func compileMatch(match []fleet.Matcher, tag string) []map[string]any {
 	domains := domainsOf(match)
 	var ips, ports, networks, protocols []string
 	for _, m := range match {
@@ -55,7 +55,7 @@ func compileMatch(match []fleet.Matcher, tag string) []any {
 			protocols = append(protocols, m.Value)
 		}
 	}
-	var out []any
+	var out []map[string]any
 	add := func(field string, value any) {
 		out = append(out, map[string]any{field: value, "outboundTag": tag})
 	}

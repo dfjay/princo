@@ -24,8 +24,9 @@ Keep credentials in encrypted age or sops files, separate from your fleet config
 - **Offer several protocols on port 443.** Use VLESS-Reality, Hysteria2 and
   Naive on sing-box, or VLESS-Reality on xray, over TCP with Vision, gRPC or,
   on xray, XHTTP.
-- **Choose where traffic exits.** Route directly, through Cloudflare WARP or
-  through another node. Set routing and DNS for both servers and clients.
+- **Choose where traffic exits.** Route directly, through Cloudflare WARP, another
+  node or an HTTP(S) or SOCKS5 proxy. Offer [several exits](docs/config.md#exits)
+  on the same node without sharing proxy credentials.
 - **Give each user one subscription.** Publish share links, a sing-box profile
   and a page with QR codes.
 - **Inspect before deploying.** Render configs locally and inspect a node's

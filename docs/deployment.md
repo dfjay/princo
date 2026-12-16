@@ -107,6 +107,39 @@ xray config changes require a restart.
 It runs as root on the host and reads a bundle from stdin; ordinary usage
 does not require calling it yourself.
 
+### Rolling out chain changes
+
+Deploys and rollbacks are per host, not fleet-wide. The subscription host
+publishes profiles and links in the **same deploy** as its engine config.
+
+Changing the entry routes or their effective user lists for a named upstream
+exit changes the login UUIDs for the affected hops. Deploy **both ends**
+of each changed hop from the same fleet config. Until they agree, the hop
+rejects new connections for everyone using it, not just the removed user.
+This also applies when upgrading from a version that used the stored UUID
+directly for named exits.
+
+- **Adding a [named exit](config.md#chaining-to-an-exit):** generate the
+  credentials, then deploy upstreams, entry nodes and finally the subscription
+  host. If an upstream also serves subscriptions, install the new, optional
+  exit on the entry nodes first, keeping their existing routes unchanged.
+  Deploy the combined upstream and site last so subscribers don't receive
+  an account before the entry accepts it. If changing an active route too,
+  stage the new exit separately before switching traffic.
+- **Restricting access:** remove the user from all affected entry routes
+  and upstream allowlists in the fleet config. Deploy and verify the
+  receiving nodes first, then work back toward the entries. An updated
+  receiver rejects the old UUID even if the entry is later rolled back.
+  Verify that the remaining users can connect after both ends update.
+  Nodes still running matching old configs can still forward traffic;
+  do not roll back both ends to the old policy.
+- **Rotating credentials:** rotating a user's UUID without changing route
+  membership does not change hop UUIDs. Deploy the nodes that authenticate
+  that user. To invalidate a hop independently of membership, rotate its
+  secret (for example `princo secret gen --force nodes/de/chains/fr/residential`)
+  and deploy both ends. This also prevents reuse if the old membership is
+  later restored.
+
 ## NixOS
 
 Add princo to your flake inputs:
