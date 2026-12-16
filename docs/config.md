@@ -300,8 +300,10 @@ instead. Everyone using that route must then be allowed on `fr:residential`.
   exit on the same node. Node `direct` rules apply only on primary paths.
 - Run `princo secret gen` to create the hop UUIDs. Every reference from
   `de` to `fr:residential` shares `nodes/de/chains/fr/residential`.
-  Deploy the upstream first, then the entry node and subscription site.
   The upstream sees a chain account (`chain:de:residential`), not Alice.
+  Updating the upstream alone **does not revoke** a user's access through
+  an old entry. Follow the [rollout order](deployment.md#rolling-out-chain-changes)
+  for new routes, shared subscription hosts and revocations.
 
 ### `proxies`
 
@@ -479,8 +481,11 @@ network the device is on. While the default interface has no global IPv6
 address, or the app can't tell, the app refuses IPv6 to the IPs of those
 rules, `ip:private` aside, and answers no AAAA for their domains, so apps
 use IPv4. Set `ipv6: false` for a network that has an address but no
-working IPv6, and `ipv6: true` to never refuse. Nodes with `ipv6: false`
-are refused IPv6 the same way, always.
+working IPv6, and `ipv6: true` to never refuse. For a server chain the
+profile checks the last node's `ipv6` setting and any earlier node where
+a primary route's `direct` rules can send traffic out. A transport-only
+hop can carry IPv6 even if its own uplink is IPv4-only. If any member of
+a group cannot carry IPv6, the profile refuses it for the group.
 
 AAAA answers follow the domains of `rules` and `final`, whichever DNS
 server answers. What an earlier rule sends where IPv6 works keeps it, as far
@@ -606,9 +611,14 @@ the node's rules, and xray's freedom outbound refuses them itself.
 
 `ip:` and `geoip:` match the addresses of domains too, except on sing-box
 paths chaining to another node or using an external proxy: they leave
-domains to the upstream, so their IP
-rules match only connections to IP addresses. Domains they send `direct`
-are still resolved there and refused if private.
+domains to the upstream, so their IP rules match only connections to IP
+addresses. Domains they send `direct` are still resolved there and refused
+if private.
+
+For external proxies, xray checks private addresses using the node's DNS
+even without custom IP rules. The gateway still receives the domain and
+may resolve it differently. With either engine, require the gateway to
+block private destinations on its own network.
 
 Client rules can route through a group defined in `client.groups`:
 

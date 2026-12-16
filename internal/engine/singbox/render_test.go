@@ -456,6 +456,39 @@ func TestClientOverride(t *testing.T) {
 	require.Equal(t, "select", final("alice"))
 }
 
+func TestClientChainIPv6(t *testing.T) {
+	f := fleettest.WithExits(t, fixture)
+	alice, _ := f.User("alice")
+	relay, _ := f.Node("relay")
+	de, _ := f.Node("de")
+	fi, _ := f.Node("fi")
+	// Follow relay:upstream -> de:default -> fi:home. Other accounts
+	// on relay must keep their own IPv6 behavior.
+	de.Egress = fleet.Egress{Kind: fleet.EgressNode, Node: fi, Chain: fleet.Account{Exit: "home"}}
+	de.Rules = nil
+	relay.IPv6, fi.IPv6 = true, false
+	own := fleet.Client{Groups: []fleet.Group{{Name: "path", Members: fleet.Selector{Tag: "domestic"}}}, Final: "path"}
+	alice.Client = &own
+	check := func(exit string, refuse bool) {
+		t.Helper()
+		own.Groups[0].Exits = []string{exit}
+		cfg := renderJSON(t, client(New(), engine.AnyPlatform), f, "alice")
+		dns, _ := cfg["dns"].(map[string]any)
+		rules, _ := dns["rules"].([]any)
+		if refuse {
+			require.Contains(t, rules, map[string]any{"action": "predefined", "query_type": []any{"AAAA"}}, exit)
+		} else {
+			require.Empty(t, rules, exit)
+		}
+	}
+	check("upstream", true)
+	check("default", false)
+	check("de-home", false)
+	relay.IPv6, fi.IPv6 = false, true
+	check("upstream", false)
+	check("default", true)
+}
+
 // Direct traffic has the IPv6 of the network the device is on: the profile
 // refuses it IPv6 while the default interface has no global address,
 // unless client.ipv6 settles it.

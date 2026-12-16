@@ -107,6 +107,28 @@ xray config changes require a restart.
 It runs as root on the host and reads a bundle from stdin; ordinary usage
 does not require calling it yourself.
 
+### Rolling out chain changes
+
+Deploys and rollbacks are per host, not fleet-wide. The subscription host
+publishes profiles and links in the **same deploy** as its engine config.
+
+- **Adding a [named exit](config.md#chaining-to-an-exit):** generate the
+  credentials, then deploy upstreams, entry nodes and finally the subscription
+  host. If an upstream also serves subscriptions, install the new, optional
+  exit on the entry nodes first, keeping their existing routes unchanged.
+  Deploy the combined upstream and site last so subscribers don't receive
+  an account before the entry accepts it. If changing an active route too,
+  stage the new exit separately before switching traffic.
+- **Restricting access:** remove the user from all affected entry routes
+  and upstream allowlists in the fleet config. Deploy and verify the entry
+  nodes first. Until they enforce the new list, the upstream cannot tell the
+  removed user from other users of the shared hop. A stale entry rollback
+  can restore access. To invalidate a stale hop, rotate its UUID (for example
+  `princo secret gen --force nodes/de/chains/fr/residential`), deploy the
+  upstream to reject the old UUID and then deploy the updated entry. This
+  interrupts that hop for everyone until both ends agree. Do not roll back
+  to a bundle that restores the old grant.
+
 ## NixOS
 
 Add princo to your flake inputs:

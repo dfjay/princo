@@ -180,7 +180,7 @@ func (b *builder) chain(n *Node, field, target string, credentials map[string]st
 func (b *builder) checkChains() {
 	for _, n := range b.f.Nodes {
 		where := "nodes." + n.Name
-		if len(n.Exits) > 0 && n.Reality != nil {
+		if len(n.Exits) > 0 {
 			b.checkExitUUIDs(n)
 		}
 		if n.Egress.Node != nil {
@@ -199,21 +199,32 @@ func (b *builder) checkChains() {
 	}
 }
 
-// A UUID shared across routes would let the engine select the wrong exit.
-// Compare only identities accepted on the same inbound, never log the UUID.
+// Compare only identities accepted on the same inbound. Reality uses a
+// UUID, Hysteria2 the exact password. Naive also authenticates a username.
 func (b *builder) checkExitUUIDs(n *Node) {
-	for _, t := range n.Reality.Transports {
+	check := func(protocol string, accounts []Account) {
 		seen := map[string]Account{}
-		for _, a := range b.f.Accounts(n, t) {
+		for _, a := range accounts {
 			if a.UUID == "" {
 				continue // already reported missing
 			}
-			key := strings.ToLower(a.UUID)
+			key := a.UUID
+			if protocol != "hysteria2" {
+				key = strings.ToLower(key)
+			}
 			if prev, ok := seen[key]; ok && prev.Exit != a.Exit {
-				b.errorf("nodes.%s.%s: accounts %s and %s on different exits share a UUID", n.Name, t.Protocol(), prev.Name, a.Name)
+				b.errorf("nodes.%s.%s: accounts %s and %s on different exits share a UUID", n.Name, protocol, prev.Name, a.Name)
 			}
 			seen[key] = a
 		}
+	}
+	if n.Reality != nil {
+		for _, t := range n.Reality.Transports {
+			check(t.Protocol(), b.f.Accounts(n, t))
+		}
+	}
+	if n.Hysteria2 != nil {
+		check("hysteria2", b.f.UserAccounts(n))
 	}
 }
 
@@ -348,6 +359,24 @@ func (f *Fleet) UserAccounts(n *Node) []Account {
 		out = append(out, u.Accounts(n)...)
 	}
 	return out
+}
+
+// SupportsIPv6 follows the validated chain. A transit node's uplink
+// matters only if a direct exception can send traffic out there. Those
+// exceptions apply to primary accounts, never to named exits.
+func (a Account) SupportsIPv6(n *Node) bool {
+	for {
+		e := n.Egress
+		if a.Exit != "" {
+			e = n.exit(a.Exit).Egress
+		} else if !n.IPv6 && slices.ContainsFunc(n.Rules, func(r Rule) bool { return r.Action == ActionDirect }) {
+			return false
+		}
+		if e.Node == nil {
+			return n.IPv6
+		}
+		n, a = e.Node, e.Chain
+	}
 }
 
 func (a Account) Label(u *User, n *Node, protocol string) string {

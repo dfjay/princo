@@ -266,6 +266,7 @@ type clientView struct {
 type member struct {
 	exit    *fleet.Node
 	account fleet.Account
+	ipv6    bool        // whether this account's server-side route carries IPv6
 	relay   *fleet.Node // nil when straight
 }
 
@@ -296,7 +297,7 @@ func newClientView(f *fleet.Fleet, u *fleet.User) *clientView {
 			// A node may serve nothing the profile speaks.
 			if len(n.ClientProtocols()) > 0 {
 				for _, account := range g.Accounts(u, n) {
-					straight = append(straight, member{exit: n, account: account})
+					straight = append(straight, member{exit: n, account: account, ipv6: account.SupportsIPv6(n)})
 				}
 			}
 		}
@@ -347,7 +348,7 @@ func (c *clientView) resolve(name string) string {
 // ipv4Only reports whether an outbound includes a node without IPv6.
 func (c *clientView) ipv4Only(outbound string) bool {
 	// A relay only carries the connection to the exit, whatever is in it.
-	return slices.ContainsFunc(c.members[outbound], func(p member) bool { return !p.exit.IPv6 })
+	return slices.ContainsFunc(c.members[outbound], func(p member) bool { return !p.ipv6 })
 }
 
 // ipv6 is how far an outbound carries IPv6. Where traffic may leave

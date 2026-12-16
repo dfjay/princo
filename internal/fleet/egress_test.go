@@ -145,6 +145,31 @@ users:
 	require.Equal(t, []string{"nodes/a/chains/b/home", "nodes/a/chain", "users/u"}, paths)
 }
 
+func TestHysteriaExitPasswordCollision(t *testing.T) {
+	const src = `
+defaults: { acme_email: admin@example.com }
+nodes:
+  edge:
+    address: edge.example.com
+    hysteria2: { masquerade: https://www.example.com }
+    exits:
+      paid: { egress: direct, users: [alice] }
+users:
+  alice: { uuid: 11111111-2222-4333-8444-555555555555 }
+  bob: {}
+`
+	values := map[string]any{"users": map[string]any{"bob": "other"}}
+	f, err := build(t, src, values)
+	require.NoError(t, err)
+	alice, _ := f.User("alice")
+	n, _ := f.Node("edge")
+	password := alice.Accounts(n)[1].UUID
+	values["users"] = map[string]any{"bob": password}
+	_, err = build(t, src, values)
+	require.ErrorContains(t, err, "nodes.edge.hysteria2: accounts alice.paid and bob on different exits")
+	require.NotContains(t, err.Error(), password)
+}
+
 func TestNamedChainCredentials(t *testing.T) {
 	cfg := strings.Replace(exitConfig, "hop: { egress: b, users: all }", `hop: { egress: b, users: all }
       paid: { egress: b:us, users: [u] }`, 1)

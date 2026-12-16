@@ -50,7 +50,8 @@ func (e *Engine) RenderServer(f *fleet.Fleet, name string) ([]byte, error) {
 		cfg["dns"] = renderDNS(n.DNS)
 		rules = append(rules, map[string]any{"inboundTag": []any{dnsTag}, "outboundTag": "direct"})
 	}
-	for _, r := range engine.ServerRules(n, f.RouteAccounts(n)) {
+	serverRules := engine.ServerRules(n, f.RouteAccounts(n))
+	for _, r := range serverRules {
 		tag := "direct"
 		switch r.Action {
 		case fleet.ActionSniff:
@@ -70,9 +71,9 @@ func (e *Engine) RenderServer(f *fleet.Fleet, name string) ([]byte, error) {
 	}
 	if len(rules) > 0 {
 		routing := map[string]any{"rules": rules}
-		if slices.ContainsFunc(n.Rules, func(r fleet.Rule) bool { return slices.ContainsFunc(r.Match, fleet.Matcher.IsIP) }) {
-			// IP rules see domains' addresses, resolved as rules are matched in
-			// order; connections still go to the domain.
+		if slices.ContainsFunc(serverRules, func(r engine.ServerRule) bool { return slices.ContainsFunc(r.Match, fleet.Matcher.IsIP) }) {
+			// Include generated private-address guards even without user IP
+			// rules. The gateway still receives the original domain.
 			routing["domainStrategy"] = "IPOnDemand"
 		}
 		cfg["routing"] = routing

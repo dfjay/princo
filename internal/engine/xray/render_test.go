@@ -62,7 +62,9 @@ func TestExits(t *testing.T) {
 	hop := out[5].(map[string]any)
 	require.Equal(t, "de/reality:warp", hop["tag"])
 	require.Equal(t, "3cdd102a-740f-460e-ae03-20199ac6e10c", hop["settings"].(map[string]any)["id"])
-	rules := cfg["routing"].(map[string]any)["rules"].([]any)
+	routing := cfg["routing"].(map[string]any)
+	require.Equal(t, "IPOnDemand", routing["domainStrategy"], "the named proxy guard is the only IP rule")
+	rules := routing["rules"].([]any)
 	home := []any{"alice.home", "chain:relay:home"}
 	require.Contains(t, rules, map[string]any{"user": home, "network": "udp", "outboundTag": "block"})
 	require.Contains(t, rules, map[string]any{"user": home, "outboundTag": "proxy:home"})
@@ -81,6 +83,29 @@ func TestExits(t *testing.T) {
 		require.Equal(t, "alice.home", settings["clients"].([]any)[1].(map[string]any)["email"])
 		require.Equal(t, u.Accounts(n)[1].UUID, settings["clients"].([]any)[1].(map[string]any)["id"])
 	}
+}
+
+func TestPrimaryProxyWithoutUserRules(t *testing.T) {
+	f := edgeFleet(t)
+	n, _ := f.Node("a")
+	n.Egress = fleet.Egress{Kind: fleet.EgressProxy, Proxy: &fleet.Proxy{Name: "home", Type: fleet.ProxyHTTP, Host: "gateway.example.com", Port: 3128}}
+	data, err := New().RenderServer(f, n.Name)
+	require.NoError(t, err)
+	xrayCheck(t, data)
+	var cfg struct {
+		Routing struct {
+			DomainStrategy string
+			Rules          []struct {
+				IP          []string
+				OutboundTag string
+			}
+		}
+	}
+	require.NoError(t, json.Unmarshal(data, &cfg))
+	require.Equal(t, "IPOnDemand", cfg.Routing.DomainStrategy)
+	guard := cfg.Routing.Rules[1] // after the node's DNS
+	require.Equal(t, "block", guard.OutboundTag)
+	require.Contains(t, guard.IP, "127.0.0.0/8")
 }
 
 func TestRuleSets(t *testing.T) {
