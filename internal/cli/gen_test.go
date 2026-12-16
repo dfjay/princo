@@ -117,6 +117,44 @@ users:
 	require.ErrorContains(t, err, "--force needs the paths")
 }
 
+func TestGenerateNamedChain(t *testing.T) {
+	path, _, _ := newSecretFixture(t)
+	dir := filepath.Dir(path)
+	require.NoError(t, os.WriteFile(path, []byte(`princo: v1
+defaults: { reality: { server_name: www.example.com, short_id: abcd } }
+nodes:
+  de:
+    address: de.example.com
+    reality: { public_key: de }
+    egress: fr
+    exits:
+      home: { egress: fr:home, users: all }
+  fr:
+    address: fr.example.com
+    reality: { public_key: fr }
+    exits:
+      home: { egress: proxy:home, users: all }
+proxies:
+  home: { type: http, address: home.example.com:3128 }
+users:
+  alice: { nodes: [de] }
+`), 0o600))
+	_, _, err := runIn(t, dir, "secret", "gen")
+	require.NoError(t, err)
+	id := secretGet(t, dir, "nodes/de/chains/fr/home")
+	require.NotEmpty(t, id)
+	require.NotEqual(t, secretGet(t, dir, "nodes/de/chain"), id)
+	for _, node := range []string{"de", "fr"} {
+		out, _, err := runIn(t, dir, "render", "--node", node)
+		require.NoError(t, err)
+		require.Contains(t, out, id)
+	}
+	out, _, err := runIn(t, dir, "render", "--user", "alice")
+	require.NoError(t, err)
+	require.NotContains(t, out, id)
+	require.NotContains(t, out, "home.example.com")
+}
+
 func TestSecretSet_FollowsMappings(t *testing.T) {
 	configPath, keyPath, _ := newSecretFixture(t)
 	dir := filepath.Dir(configPath)
@@ -164,6 +202,21 @@ func TestUser(t *testing.T) {
 	data, err = os.ReadFile(configPath)
 	require.NoError(t, err)
 	require.Contains(t, string(data), "  alice: {}\n  carol: { nodes: [nl] }\n")
+}
+
+func TestRemoveExitUser(t *testing.T) {
+	dir := t.TempDir()
+	_, _, err := runIn(t, dir, "init")
+	require.NoError(t, err)
+	path := filepath.Join(dir, "princo.yaml")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	data = bytes.Replace(data, []byte("  nl:\n"), []byte("  nl:\n    exits: { test: { egress: direct, users: [alice] } }\n"), 1)
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+	before := secretGet(t, dir, "users/alice")
+	_, _, err = runIn(t, dir, "user", "remove", "alice")
+	require.ErrorContains(t, err, "nodes.nl.exits.test.users")
+	require.Equal(t, before, secretGet(t, dir, "users/alice"))
 }
 
 func TestInit_ReusesRealityKey(t *testing.T) {

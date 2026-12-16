@@ -26,6 +26,28 @@ func TestURIs(t *testing.T) {
 	require.Equal(t, "vless://dbc5aca6-f0dd-416d-b30f-813754d72f99@fi.example.com:443?encryption=none&type=xhttp&path=%2Ff7Kq2m&mode=auto&security=reality&sni=www.samsung.com&fp=chrome&pbk=x1UdIXGj0boXzk96E0ZBwNxdTvF-YwsK4XGVqVhvfFc&sid=3c5409f1#fi-reality-xhttp", uris[5])
 }
 
+func TestExitLinks(t *testing.T) {
+	f := fleettest.WithExits(t, "../../testdata/fleet")
+	u, _ := f.User("alice")
+	n, _ := f.Node("de")
+	account := u.Accounts(n)[1]
+	links := URIs(u)
+	for i, protocol := range []string{"reality", "hysteria2", "naive"} {
+		link, err := url.Parse(links[3+i])
+		require.NoError(t, err)
+		require.Equal(t, "de-"+protocol+" · home", link.Fragment)
+		require.Contains(t, link.User.String(), account.UUID)
+	}
+	require.Contains(t, links[5], "alice.home:")
+	bob, _ := f.User("bob")
+	for _, raw := range URIs(bob) {
+		link, err := url.Parse(raw)
+		require.NoError(t, err)
+		require.NotContains(t, link.Fragment, " · home")
+		require.NotContains(t, raw, account.UUID)
+	}
+}
+
 func TestURIs_GRPC(t *testing.T) {
 	f := fleettest.Load(t, "../../testdata/fleet")
 	bob, _ := f.User("bob")

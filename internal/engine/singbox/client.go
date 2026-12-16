@@ -264,8 +264,9 @@ type clientView struct {
 // member is a way out through a node: straight to it, or through relay,
 // which then sees only the connection to exit.
 type member struct {
-	exit  *fleet.Node
-	relay *fleet.Node // nil when straight
+	exit    *fleet.Node
+	account fleet.Account
+	relay   *fleet.Node // nil when straight
 }
 
 // tags are the member's outbounds as the profile shows them, one per
@@ -273,23 +274,18 @@ type member struct {
 // is Reality alone, by the transport dial picks.
 func (c *clientView) tags(p member) (tags []any, ids []string) {
 	if p.relay != nil {
-		id := fleet.MemberID(p.exit, dial(p.exit).Protocol())
+		id := p.account.ID(p.exit, dial(p.exit).Protocol())
 		return []any{c.relayedTag(p)}, []string{fleet.Relayed(id, p.relay)}
 	}
 	for _, protocol := range p.exit.ClientProtocols() {
-		tags = append(tags, c.tag(p.exit, protocol))
-		ids = append(ids, fleet.MemberID(p.exit, protocol))
+		tags = append(tags, p.account.Label(c.user, p.exit, protocol))
+		ids = append(ids, p.account.ID(p.exit, protocol))
 	}
 	return tags, ids
 }
 
-// tag is what the profile shows for n's protocol.
-func (c *clientView) tag(n *fleet.Node, protocol string) string {
-	return c.user.Client.Name(c.user, n, protocol)
-}
-
 func (c *clientView) relayedTag(p member) string {
-	return fleet.Relayed(c.tag(p.exit, dial(p.exit).Protocol()), p.relay)
+	return fleet.Relayed(p.account.Label(c.user, p.exit, dial(p.exit).Protocol()), p.relay)
 }
 
 func newClientView(f *fleet.Fleet, u *fleet.User) *clientView {
@@ -298,8 +294,10 @@ func newClientView(f *fleet.Fleet, u *fleet.User) *clientView {
 		var straight []member
 		for _, n := range u.Nodes {
 			// A node may serve nothing the profile speaks.
-			if g.Members.Matches(n) && len(n.ClientProtocols()) > 0 {
-				straight = append(straight, member{exit: n})
+			if len(n.ClientProtocols()) > 0 {
+				for _, account := range g.Accounts(u, n) {
+					straight = append(straight, member{exit: n, account: account})
+				}
 			}
 		}
 		// The straight ones first, so they stay the first member.
@@ -313,7 +311,8 @@ func newClientView(f *fleet.Fleet, u *fleet.User) *clientView {
 			}
 			for _, p := range straight {
 				if p.exit != relay && dials(p.exit) {
-					c.members[g.Name] = append(c.members[g.Name], member{exit: p.exit, relay: relay})
+					p.relay = relay
+					c.members[g.Name] = append(c.members[g.Name], p)
 				}
 			}
 		}
@@ -409,8 +408,10 @@ func (c *clientView) outbounds() []any {
 		out = append(out, map[string]any{"type": "selector", "tag": g.Name, "outbounds": tags, "default": def})
 	}
 	for _, n := range c.user.Nodes {
-		for _, ob := range nodeOutbounds(n, c.user, func(protocol string) string { return c.tag(n, protocol) }) {
-			out = append(out, ob)
+		for _, account := range c.user.Accounts(n) {
+			for _, ob := range nodeOutbounds(n, c.user, account) {
+				out = append(out, ob)
+			}
 		}
 	}
 	// Each relayed member once, however many groups offer it.
@@ -425,9 +426,8 @@ func (c *clientView) outbounds() []any {
 				continue
 			}
 			relayed[tag] = true
-			ob := realityOutbound(p.exit, dial(p.exit), c.user.UUID)
-			ob["tag"] = tag
-			ob["detour"] = c.tag(p.relay, dial(p.relay).Protocol())
+			ob := realityOutbound(p.exit, dial(p.exit), p.account.UUID, tag)
+			ob["detour"] = c.user.Client.Name(c.user, p.relay, dial(p.relay).Protocol())
 			out = append(out, ob)
 		}
 	}
@@ -443,14 +443,13 @@ func dial(n *fleet.Node) fleet.Transport {
 
 func dials(n *fleet.Node) bool { return len(n.Dials(engineName)) > 0 }
 
-// nodeOutbounds is how user reaches n: one outbound per protocol, in the
-// order of n.ClientProtocols, each tagged as tag names its protocol.
-func nodeOutbounds(n *fleet.Node, u *fleet.User, tag func(protocol string) string) []map[string]any {
+// nodeOutbounds is how user reaches n with this account: one outbound
+// per protocol, in the order of n.ClientProtocols.
+func nodeOutbounds(n *fleet.Node, user *fleet.User, account fleet.Account) []map[string]any {
+	tag := func(protocol string) string { return account.Label(user, n, protocol) }
 	var out []map[string]any
 	for _, t := range n.Dials(engineName) {
-		o := realityOutbound(n, t, u.UUID)
-		o["tag"] = tag(t.Protocol())
-		out = append(out, o)
+		out = append(out, realityOutbound(n, t, account.UUID, tag(t.Protocol())))
 	}
 	if h := n.Hysteria2; h != nil {
 		o := map[string]any{
@@ -458,7 +457,7 @@ func nodeOutbounds(n *fleet.Node, u *fleet.User, tag func(protocol string) strin
 			"tag":         tag("hysteria2"),
 			"server":      n.Address,
 			"server_port": 443,
-			"password":    u.UUID,
+			"password":    account.UUID,
 			"tls":         map[string]any{"enabled": true, "server_name": n.Address},
 		}
 		if h.Obfs != "" {
@@ -472,8 +471,8 @@ func nodeOutbounds(n *fleet.Node, u *fleet.User, tag func(protocol string) strin
 			"tag":         tag("naive"),
 			"server":      nv.Domain,
 			"server_port": 443,
-			"username":    u.Name,
-			"password":    u.UUID,
+			"username":    account.Name,
+			"password":    account.UUID,
 			"tls":         map[string]any{"enabled": true, "server_name": nv.Domain},
 		})
 	}
@@ -482,13 +481,12 @@ func nodeOutbounds(n *fleet.Node, u *fleet.User, tag func(protocol string) strin
 
 const vision = "xtls-rprx-vision"
 
-// realityOutbound connects to n's VLESS-Reality inbound by t as uuid,
-// tagged with its fleet.MemberID; clients and chain hops alike.
-func realityOutbound(n *fleet.Node, t fleet.Transport, uuid string) map[string]any {
+// realityOutbound connects to n's VLESS-Reality inbound by t as uuid.
+func realityOutbound(n *fleet.Node, t fleet.Transport, uuid, tag string) map[string]any {
 	r := n.Reality
 	out := map[string]any{
 		"type":        "vless",
-		"tag":         fleet.MemberID(n, t.Protocol()),
+		"tag":         tag,
 		"server":      n.Address,
 		"server_port": 443,
 		"uuid":        uuid,

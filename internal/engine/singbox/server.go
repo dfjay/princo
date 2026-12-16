@@ -32,7 +32,7 @@ func (e *Engine) RenderServer(f *fleet.Fleet, name string) ([]byte, error) {
 		cfg["dns"] = renderDNS(n.DNS, &sets, nil,
 			func(fleet.DNSServer) string { return "direct" })
 	}
-	if n.Egress.Kind == fleet.EgressWarp {
+	if n.Warp != nil {
 		cfg["endpoints"] = []any{warpEndpoint(n.Warp)}
 	}
 	if n.API != nil {
@@ -46,12 +46,13 @@ func (e *Engine) RenderServer(f *fleet.Fleet, name string) ([]byte, error) {
 		}}
 	}
 
-	route := map[string]any{"final": egressTag(n)}
-	// Users mustn't reach the node's own network. Domains the node resolves
-	// anyway are resolved first, so this and IP rules see their addresses;
-	// a chained node leaves domains to its upstream, but resolves those it
-	// sends direct.
-	resolved := n.Egress.Kind != fleet.EgressNode
+	route := map[string]any{"final": engine.EgressTag(n, n.Egress)}
+	// Resolve locally only for paths leaving here. Proxies and chains
+	// should receive a domain intact, not an address from the node's DNS.
+	local := func(e fleet.Egress) bool {
+		return e.Kind == fleet.EgressDirect || e.Kind == fleet.EgressWarp
+	}
+	accounts := f.RouteAccounts(n)
 	private := map[string]any{"ip_is_private": true, "action": "reject"}
 	// The monitor's reports come first, their domains unresolved: this
 	// node's DNS may lie about a channel it can't reach.
@@ -59,23 +60,38 @@ func (e *Engine) RenderServer(f *fleet.Fleet, name string) ([]byte, error) {
 	// Other nodes' reports leave directly: a stalled WARP, or a chain back
 	// to their node, would keep them in.
 	reporters := engine.MonitorAccounts(f, n)
-	switch {
-	case resolved:
+	if len(n.Exits) == 0 && local(n.Egress) {
 		rules = append(rules, map[string]any{"action": "resolve"})
-	case len(reporters) > 0:
-		rules = append(rules, map[string]any{"auth_user": reporters, "action": "resolve"})
+	} else {
+		resolve := reporters
+		if local(n.Egress) {
+			resolve = append(resolve, accounts[""]...)
+		}
+		for _, x := range n.Exits {
+			if local(x.Egress) {
+				resolve = append(resolve, accounts[x.Name]...)
+			}
+		}
+		if len(resolve) > 0 {
+			rules = append(rules, map[string]any{"auth_user": resolve, "action": "resolve"})
+		}
 	}
 	rules = append(rules, private)
 	if len(reporters) > 0 {
 		rules = append(rules, map[string]any{"auth_user": reporters, "action": "route", "outbound": "direct"})
 	}
-	for _, r := range n.Rules {
+	for _, r := range engine.ServerRules(n, accounts) {
 		bodies := compileMatch(r.Match, &sets)
-		if !resolved && r.Action == fleet.ActionDirect {
+		if len(r.Users) > 0 {
+			for _, body := range bodies {
+				body["auth_user"] = r.Users
+			}
+		}
+		if !local(n.Egress) && r.Action == fleet.ActionDirect {
 			rules = append(rules, withAction(bodies, map[string]any{"action": "resolve"})...)
 			rules = append(rules, private)
 		}
-		rules = append(rules, withAction(bodies, serverAction(r))...)
+		rules = append(rules, withAction(bodies, serverAction(r.Rule))...)
 	}
 	route["rules"] = rules
 	if len(sets.tags) > 0 {
@@ -90,7 +106,7 @@ func (e *Engine) RenderServer(f *fleet.Fleet, name string) ([]byte, error) {
 }
 
 func serverInbounds(f *fleet.Fleet, n *fleet.Node) []any {
-	users := f.UsersOf(n)
+	users := f.UserAccounts(n)
 	var out []any
 	if r := n.Reality; r != nil {
 		// One transport: sing-box has no fallback to serve another by.
@@ -215,13 +231,16 @@ func serverTLS(f *fleet.Fleet, domain string) map[string]any {
 
 func serverOutbounds(f *fleet.Fleet, n *fleet.Node) []any {
 	var out []any
-	if up := n.Egress.Node; up != nil {
-		out = append(out, realityOutbound(up, dial(up), n.ChainUUID))
+	for _, e := range n.Egresses() {
+		switch e.Kind {
+		case fleet.EgressNode:
+			out = append(out, realityOutbound(e.Node, dial(e.Node), e.Chain.UUID, engine.EgressTag(n, e)))
+		case fleet.EgressProxy:
+			out = append(out, proxyOutbound(e.Proxy, engine.EgressTag(n, e)))
+		}
 	}
 	for _, up := range n.MonitorVia {
-		o := realityOutbound(up, dial(up), n.MonitorUUID)
-		o["tag"] = engine.MonitorTag(up)
-		out = append(out, o)
+		out = append(out, realityOutbound(up, dial(up), n.MonitorUUID, engine.MonitorTag(up)))
 	}
 	direct := map[string]any{"type": "direct", "tag": "direct"}
 	if n.DNS != nil {
@@ -230,21 +249,29 @@ func serverOutbounds(f *fleet.Fleet, n *fleet.Node) []any {
 	return append(out, direct)
 }
 
-func egressTag(n *fleet.Node) string {
-	switch n.Egress.Kind {
-	case fleet.EgressWarp:
-		return engine.WarpTag
-	case fleet.EgressNode:
-		return fleet.MemberID(n.Egress.Node, dial(n.Egress.Node).Protocol())
-	default:
-		return "direct"
+func proxyOutbound(p *fleet.Proxy, tag string) map[string]any {
+	o := map[string]any{"type": fleet.ProxyHTTP, "tag": tag, "server": p.Host, "server_port": p.Port}
+	switch p.Type {
+	case fleet.ProxyHTTPS:
+		o["tls"] = map[string]any{"enabled": true, "server_name": p.Host}
+	case fleet.ProxySOCKS5:
+		o["type"], o["version"] = "socks", "5"
+		if !p.UDP {
+			o["network"] = "tcp"
+		}
 	}
+	if p.Username != "" {
+		o["username"], o["password"] = p.Username, p.Password
+	}
+	return o
 }
 
 func serverAction(r fleet.Rule) map[string]any {
 	switch r.Action {
 	case fleet.ActionDirect:
 		return map[string]any{"action": "route", "outbound": "direct"}
+	case fleet.ActionVia:
+		return map[string]any{"action": "route", "outbound": r.Via}
 	default: // reject, sniff
 		return map[string]any{"action": r.Action}
 	}

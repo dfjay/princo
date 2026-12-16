@@ -87,9 +87,9 @@ users:
 	require.NoError(t, err)
 	a, _ := f.Node("a")
 	b, _ := f.Node("b")
-	require.Equal(t, Egress{Kind: EgressNode, Node: b}, a.Egress)
-	require.Equal(t, "chain-a", a.ChainUUID)
-	require.Equal(t, []*Node{a}, f.ChainsInto(b))
+	hop := Account{Name: "chain:a", UUID: "chain-a"}
+	require.Equal(t, Egress{Kind: EgressNode, Node: b, Chain: hop}, a.Egress)
+	require.Contains(t, f.Accounts(b, b.Reality.Transports[0]), hop)
 }
 
 func TestBuild_ReportsEveryProblem(t *testing.T) {

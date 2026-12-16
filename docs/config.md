@@ -23,6 +23,7 @@ The top-level sections are:
 princo: v1          # schema version, required
 defaults: {}        # inherited by every node
 nodes: {}           # servers
+proxies: {}         # optional external HTTP(S) and SOCKS5 gateways
 users: {}           # who may connect, and where
 client: {}          # the profile users' apps get
 secrets: {}         # where secrets live
@@ -39,7 +40,7 @@ sections you do not need. By default, nodes use sing-box with direct egress,
 and unmatched client traffic goes directly unless `client.final` selects a
 proxy group.
 
-Names of nodes, users and client groups appear in links, tags and file
+Names of nodes, users, proxies, exits and client groups appear in links, tags and file
 paths, so they are lowercase letters, digits, `-` and `_`, starting and
 ending with a letter or digit; keep them short, like `fr` or `alice`.
 
@@ -56,18 +57,20 @@ can be shared without exposing them.
 | Path | Value |
 | --- | --- |
 | `users/<user>` | the user's UUID |
+| `proxies/<name>/{username,password}` | the provider's credentials for a [proxy](#proxies) with `auth: true` |
 | `nodes/<node>/reality` | the node's Reality private key |
 | `shared/hysteria2_obfs` | the Hysteria2 obfuscation password, shared by nodes with `obfs` |
 | `nodes/<node>/warp/{private_key,ipv4,ipv6}` | the node's WARP account |
-| `nodes/<node>/chain` | the UUID a chained node uses on its upstream |
-| `nodes/<node>/api` | the secret of the engine's API, with `stats: true` or, on a node with `egress: warp`, [`monitor`](#monitor) |
+| `nodes/<node>/chain` | the UUID a chained node uses for primary upstream exits |
+| `nodes/<node>/chains/<upstream>/<exit>` | the UUID for a [named exit on another node](#chaining-to-an-exit) |
+| `nodes/<node>/api` | the secret of the engine's API, with `stats: true` or, on a node with any WARP exit, [`monitor`](#monitor) |
 | `nodes/<node>/monitor` | the UUID a node sends its reports with through the nodes of a channel's [`via`](#notify) |
 | `monitor/<channel>/token`, `monitor/<channel>/chat` | the bot and the chat of a Telegram channel of [`monitor`](#monitor) |
 | `monitor/<channel>/url` | the URL of a webhook channel of [`monitor`](#monitor) |
 
 `princo secret gen` generates every missing one it can: UUIDs, Reality key
 pairs (writing the public half to the node's `reality.public_key`) and the
-Hysteria2 obfuscation password. WARP credentials come from an existing account,
+Hysteria2 obfuscation password. WARP and proxy credentials come from existing accounts,
 and the monitor's channels have their own.
 
 To use another path, set the field to `!secret <path>`: for example, two
@@ -109,7 +112,8 @@ The same goes for the blocks of `reality.transports`.
 | `reality` | serve VLESS-Reality over TCP 443, by its `transports` |
 | `hysteria2` | serve Hysteria2 over UDP 443 |
 | `naive` | serve NaiveProxy over TCP 443 |
-| `egress` | where traffic leaves: `direct`, `warp`, or another node's name |
+| `egress` | [primary exit](#egress): `direct`, `warp`, `proxy:<name>`, `<node>` or `<node>:<exit>` |
+| `exits` | [additional exits](#exits) users can select on the same listeners |
 | `warp` | the WARP account for `egress: warp` (*secret* fields) |
 | `tags` | labels client groups select nodes by |
 | `ipv6` | defaults to `true`; set `false` when the node has no IPv6, so the client refuses IPv6 destinations and AAAA answers for traffic routed through it; for the user's own network see [`client`](#client) |
@@ -243,13 +247,145 @@ must then be a domain pointing at the node.
 
 - `direct`: out of the node itself.
 - `warp`: through Cloudflare WARP, with the node's `warp` account.
-- `<node>`: through another node over VLESS-Reality (a chain). The
-  upstream needs `reality` with a [transport](#transports) this node's
-  engine speaks; the hop uses the *secret* `nodes/<node>/chain`
-  as its UUID there. Chains may be longer than one hop but can't loop.
+- `proxy:<name>`: through a gateway in [proxies](#proxies), dialed directly
+  by the node. It never uses the node's WARP or chain to get there.
+- `<node>` or `<node>:default`: through another node's primary exit over
+  VLESS-Reality. For example, `egress: fr` on `de` uses `nodes/de/chain`
+  as its UUID on `fr`.
+- `<node>:<exit>`: through a specific [named exit](#exits) on that node.
+  The prefix `proxy:` is reserved for external gateways.
 
-For example, on a node named `relay`, `egress: fr` sends traffic through
-`fr` using the credential at `nodes/relay/chain`.
+Both kinds of chain need an upstream with `reality` and a compatible
+[transport](#transports). The client can reach the first node using any
+protocol it offers.
+
+#### Chaining to an exit
+
+On two existing nodes, with the [home proxy](#proxies) defined below,
+offer three routes through France without sharing its WARP or proxy
+credentials with Germany:
+
+```yaml
+nodes:
+  fr:
+    egress: direct
+    exits:
+      warp: { egress: warp, users: all }
+      residential: { egress: proxy:home, users: [alice] }
+  de:
+    tags: [entry]
+    exits:
+      france: { egress: fr, users: all }
+      france-warp: { egress: fr:warp, users: all }
+      france-home: { egress: fr:residential, users: [alice] }
+
+client:
+  groups:
+    proxy:
+      nodes: entry
+      exits: [default, france, france-warp, france-home]
+  final: proxy
+```
+
+With access to both nodes, Alice can choose `de-reality · france-home`
+to go through `de` and `fr` to the gateway, bypassing WARP. To make
+that the primary route on `de`, set `nodes.de.egress: fr:residential`
+instead. Everyone using that route must then be allowed on `fr:residential`.
+
+- `users: all` accepts transit from a configured chain even if the user
+  cannot log in to the upstream directly. An explicit list limits transit
+  too. princo checks the entry route's users against every such list on
+  the path and refuses a configuration that would widen access.
+- Chains can continue through further nodes but cannot return to the same
+  exit on the same node. Node `direct` rules apply only on primary paths.
+- Run `princo secret gen` to create the hop UUIDs. Every reference from
+  `de` to `fr:residential` shares `nodes/de/chains/fr/residential`.
+  Deploy the upstream first, then the entry node and subscription site.
+  The upstream sees a chain account (`chain:de:residential`), not Alice.
+
+### `proxies`
+
+Define external gateways once at the top level. For a node that should
+use a residential proxy as its primary exit, add this to an existing fleet:
+
+```yaml
+proxies:
+  home:
+    type: socks5
+    address: gateway.example.com:1080
+    auth: true
+
+nodes:
+  nl:
+    egress: proxy:home
+```
+
+Set the provider's credentials in the secret store, not in the address:
+
+```bash
+princo secret set proxies/home/username
+princo secret set proxies/home/password
+princo plan --node nl
+```
+
+| Field | Description |
+| --- | --- |
+| `type` | `http` (HTTP CONNECT), `https` (CONNECT over TLS) or `socks5` |
+| `address` | gateway as `host:port`, e.g. `[2001:db8::1]:3128` |
+| `auth` | `false` by default, e.g. if the provider allows the node's IP; `true` for username and password |
+| `username`, `password` | *secret*, with `auth: true`; use `!secret` to override the conventional paths |
+| `udp` | `false` by default; enable only if the SOCKS5 provider supports UDP ASSOCIATE |
+
+Both engines support these gateways. Only `https` encrypts the connection
+from the node to the gateway, including proxy authentication. A client's
+Reality connection ends at the node. HTTP CONNECT carries TCP, not UDP;
+unsupported UDP (including QUIC) is rejected. Use DNS over HTTPS rather
+than UDP for client DNS sent through a TCP-only exit. This does not prevent a
+client from reaching the node over Hysteria2. If the gateway fails, the
+node does not retry through WARP or direct.
+
+### `exits`
+
+To let users switch without redeploying, keep the same `proxies` block
+but use this instead of setting the gateway as the primary exit:
+
+```yaml
+nodes:
+  nl:
+    egress: direct
+    exits:
+      warp: { egress: warp, users: all }
+      residential: { egress: proxy:home, users: [alice] }
+
+client:
+  groups:
+    proxy: { nodes: all, exits: [default, warp, residential] }
+  final: proxy
+```
+
+With the [minimal fleet](../examples/minimal/princo.yaml), Alice now has
+`nl-reality`, `nl-reality · warp` and `nl-reality · residential`, plus
+their Hysteria2 equivalents. Bob has only the first two exits. The WARP
+exit needs the [node's WARP account](#warp); omit that exit and its group
+entry to run without WARP. Any exit can use any [egress](#egress),
+including a [chain to another node's primary or named exit](#chaining-to-an-exit).
+
+- `default` means the node's primary egress. It is always available to
+  users of that node and cannot be redefined. A named exit requires both
+  `egress` and `users`: either `all` users of the node or an explicit
+  nonempty list of them. Remove explicit references before `user remove`.
+- The server authenticates each permitted user/exit pair separately on the
+  same ports. Exit credentials derive from the user's UUID, node and exit
+  name; `user rotate` revokes all variants after redeploy. `stats` lists
+  them as `alice.residential`; `--user alice` includes those rows.
+- Profiles and share links include every authorized variant, never the
+  upstream credentials. Groups control presentation, **not** access.
+  A [relay](#relay) uses its own primary path to reach the selected exit
+  node. A member ID such as `nl/reality:residential@ru` selects that path.
+- Node `reject` and `sniff` rules apply to all exits. Node `direct` rules
+  are explicit exceptions on the primary path only. To send everything
+  through a primary proxy, clear inherited direct exceptions with `rules: []`
+  or keep just the rejection rules. Client routing and DNS still apply.
 
 ### `warp`
 
@@ -394,6 +530,7 @@ the label, as changing a node's transport, has users select again.
 | Field | Default | Description |
 | --- | --- | --- |
 | `nodes` | `all` | members: `all`, `<tag>`, or `!<tag>` (without the tag) |
+| `exits` | `[default]` | ordered [exits](#exits) per node. Inaccessible or absent entries are omitted. If a user has none in an explicit list, set a `fallback` or give them a different group. `auto` probes all included exits, which can cost traffic. |
 | `relay` | — | nodes the members are also offered through, selected like `nodes` (see below) |
 | `default` | `first`, or `auto` with `auto` | the preselected member: `first`, `auto`, `direct`, or a member's [ID](#label) such as `fr/reality`, of a node and a protocol the group offers; `direct` needs `include_direct`. Users who haven't got that node get `first` |
 | `include_direct` | `false` | also offer `direct` |
@@ -446,9 +583,9 @@ read, and `fr` still sees the user, with `ru`'s address.
 - IPv6 follows the member: a relay with `ipv6: false` still carries IPv6
   to a member that has it.
 
-Unlike a [chain](#egress), which sends everything a node receives to one
-upstream, this leaves the choice to the app and the relay unable to read
-what it carries.
+Unlike a [server-side chain](#egress), a relay carries the app's encrypted
+connection to the next node. The app logs in there as the user, and the
+relay cannot read what it carries.
 
 ## Rules
 
@@ -468,7 +605,8 @@ can't reach its own services or network: sing-box nodes refuse them before
 the node's rules, and xray's freedom outbound refuses them itself.
 
 `ip:` and `geoip:` match the addresses of domains too, except on sing-box
-nodes chaining to another: they leave domains to the upstream, so their IP
+paths chaining to another node or using an external proxy: they leave
+domains to the upstream, so their IP
 rules match only connections to IP addresses. Domains they send `direct`
 are still resolved there and refused if private.
 
@@ -904,7 +1042,7 @@ Every node checks:
   the certificate on disk, asked on the node itself. One presenting another
   missed a renewal and goes on with the old certificate. Hysteria2, on UDP,
   isn't asked;
-- **WARP**, with `egress: warp` on sing-box: that a request through it gets an
+- **WARP**, with any WARP exit on sing-box: that a request through it gets an
   answer. The check goes through the engine's API, so the node needs the
   secret `nodes/<node>/api`, which `princo secret gen` makes.
 

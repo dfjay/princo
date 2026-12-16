@@ -45,6 +45,47 @@ func secretPaths(p *Plan) []string {
 	return out
 }
 
+func TestProxySecrets(t *testing.T) {
+	cfg, err := config.Parse([]byte(`princo: v1
+proxies:
+  home: { type: socks5, address: home.example.net:1080, auth: true }
+nodes:
+  edge:
+    address: edge.example.net
+    reality: { server_name: www.example.net, short_id: abcd, public_key: p }
+    exits:
+      us: { egress: proxy:home, users: all }
+  site:
+    address: site.example.net
+    reality: { server_name: www.example.net, short_id: abcd, public_key: p }
+    egress: edge:us
+users:
+  alice: {}
+subscription: { node: site, domains: [subs.example.net] }
+defaults: { acme_email: admin@example.net }
+`))
+	require.NoError(t, err)
+	f, err := fleet.Build(cfg, secrets.AllPlaceholders{})
+	require.NoError(t, err)
+	where := func(path string) (string, int) { return "sops:s.yaml#" + path, 0 }
+	edge, err := NewPlan(f, "edge", where)
+	require.NoError(t, err)
+	require.Equal(t, []string{"nodes/edge/reality", "nodes/site/chains/edge/us", "proxies/home/password", "proxies/home/username", "users/alice"}, secretPaths(edge))
+	site, err := NewPlan(f, "site", where)
+	require.NoError(t, err)
+	require.Equal(t, []string{"nodes/site/chains/edge/us", "nodes/site/reality", "users/alice"}, secretPaths(site))
+
+	files, err := Files(fleettest.WithExits(t, fixture), "de")
+	require.NoError(t, err)
+	for path, data := range files {
+		if strings.HasPrefix(path, SiteDir+"/") {
+			for _, secret := range []string{"test-login", "test-pass", "home.example.net"} {
+				require.NotContains(t, string(data), secret, path)
+			}
+		}
+	}
+}
+
 func TestPlan_Mux(t *testing.T) {
 	p := plan(t, "de")
 	require.Equal(t, "sing-box.json", p.Config)

@@ -18,6 +18,7 @@ import (
 type Config struct {
 	Princo       string               `yaml:"princo"`
 	Defaults     Defaults             `yaml:"defaults"`
+	Proxies      Ordered[Proxy]       `yaml:"proxies"`
 	Nodes        Ordered[Node]        `yaml:"nodes"`
 	Users        Ordered[User]        `yaml:"users"`
 	Client       Client               `yaml:"client"`
@@ -86,6 +87,7 @@ type Node struct {
 	Naive       *Naive          `yaml:"naive"`
 	Warp        *Warp           `yaml:"warp"`
 	Egress      string          `yaml:"egress"`
+	Exits       Ordered[Exit]   `yaml:"exits"`
 	DNS         *DNS            `yaml:"dns"`
 	Rules       []Rule          `yaml:"rules"`
 	Passthrough Ordered[string] `yaml:"passthrough"`
@@ -167,6 +169,39 @@ type Naive struct {
 	Domain string `yaml:"domain"`
 }
 
+// Proxy is an external server, not a node managed by princo.
+type Proxy struct {
+	Type     string                 `yaml:"type"`
+	Address  string                 `yaml:"address"`
+	Auth     bool                   `yaml:"auth"`
+	Username *secrets.SecretOrPlain `yaml:"username"`
+	Password *secrets.SecretOrPlain `yaml:"password"`
+	UDP      bool                   `yaml:"udp"`
+}
+
+type Exit struct {
+	Egress string    `yaml:"egress"`
+	Users  ExitUsers `yaml:"users"`
+}
+
+// ExitUsers distinguishes all from [all] (the user named all).
+type ExitUsers struct {
+	All   bool
+	Names []string
+}
+
+func (u *ExitUsers) UnmarshalYAML(node *yaml.Node) error {
+	switch {
+	case node.Kind == yaml.ScalarNode && node.Value == "all":
+		u.All = true
+		return nil
+	case node.Kind == yaml.SequenceNode:
+		return node.Decode(&u.Names)
+	default:
+		return errors.New("exit users: want all or a list of users")
+	}
+}
+
 type Warp struct {
 	PrivateKey *secrets.SecretOrPlain `yaml:"private_key"`
 	IPv4       *secrets.SecretOrPlain `yaml:"ipv4"`
@@ -232,7 +267,8 @@ type Client struct {
 // Group is a selector in the client app over some of the user's nodes.
 type Group struct {
 	// Nodes selects members by tag: "<tag>", "!<tag>" or "all".
-	Nodes string `yaml:"nodes"`
+	Nodes string   `yaml:"nodes"`
+	Exits []string `yaml:"exits"`
 	// Relay selects, the same way, the nodes each member is also offered
 	// through.
 	Relay         string `yaml:"relay"`
