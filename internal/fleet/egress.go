@@ -178,6 +178,19 @@ func (b *builder) chain(n *Node, field, target string, credentials map[string]st
 // the previous node, not the original user, so check explicit allowlists
 // all the way through intermediate hops, including their primary routes.
 func (b *builder) checkChains() {
+	grants := map[Egress][]string{}
+	check := func(field string, e *Egress, users []string) {
+		path := b.checkChain(field, e, users)
+		if len(path) == 0 {
+			return
+		}
+		// Keep distinct entry paths separate even if they converge on
+		// one shared hop. User names are sorted and cannot contain commas.
+		grant := field + ":" + strings.Join(users, ",")
+		for _, hop := range path {
+			grants[hop] = append(grants[hop], grant)
+		}
+	}
 	for _, n := range b.f.Nodes {
 		where := "nodes." + n.Name
 		if len(n.Exits) > 0 {
@@ -188,13 +201,46 @@ func (b *builder) checkChains() {
 			for _, u := range b.f.UsersOf(n) {
 				users = append(users, u.Name)
 			}
-			b.checkChain(where+".egress", &n.Egress, users)
+			check(where+".egress", &n.Egress, users)
 		}
 		for i := range n.Exits {
 			x := &n.Exits[i]
 			if x.Egress.Node != nil {
-				b.checkChain(where+".exits."+x.Name+".egress", &x.Egress, slices.Sorted(maps.Keys(x.accounts)))
+				check(where+".exits."+x.Name+".egress", &x.Egress, slices.Sorted(maps.Keys(x.accounts)))
 			}
+		}
+	}
+	if len(b.errs) == 0 && len(grants) > 0 {
+		b.bindChainGrants(grants)
+	}
+}
+
+// Bind both ends of a shared hop to the same effective access policy.
+// A stale sender cannot keep using its old login after a receiver updates.
+// Only public names and the existing hop secret are needed on either host.
+func (b *builder) bindChainGrants(grants map[Egress][]string) {
+	receivers := map[*Node]bool{}
+	bind := func(e *Egress) {
+		paths := grants[*e]
+		// Planning and partial secret directories need the original marker.
+		if len(paths) == 0 || len(secrets.Placeholders([]byte(e.Chain.UUID))) != 0 {
+			return
+		}
+		slices.Sort(paths)
+		scope := "princo/chain/v1/" + e.Node.Name + "/" + e.Chain.Name + "/" + strings.Join(paths, "/")
+		e.Chain.UUID = derivedUUID(e.Chain.UUID, scope)
+		receivers[e.Node] = true
+	}
+	for _, n := range b.f.Nodes {
+		bind(&n.Egress)
+		for i := range n.Exits {
+			bind(&n.Exits[i].Egress)
+		}
+	}
+	// Check the actual wire identities as well as the original secrets.
+	for _, n := range b.f.Nodes {
+		if receivers[n] && len(n.Exits) > 0 {
+			b.checkExitUUIDs(n)
 		}
 	}
 }
@@ -210,7 +256,7 @@ func (b *builder) checkExitUUIDs(n *Node) {
 			}
 			key := a.UUID
 			if protocol != "hysteria2" {
-				key = strings.ToLower(key)
+				key = realityIdentity(key)
 			}
 			if prev, ok := seen[key]; ok && prev.Exit != a.Exit {
 				b.errorf("nodes.%s.%s: accounts %s and %s on different exits share a UUID", n.Name, protocol, prev.Name, a.Name)
@@ -228,15 +274,37 @@ func (b *builder) checkExitUUIDs(n *Node) {
 	}
 }
 
-func (b *builder) checkChain(field string, e *Egress, users []string) {
+// VLESS keys valid UUIDs by their bytes, but treats non-UUID names as
+// case-sensitive. sing-box also accepts compact UUIDs in braces or URNs.
+func realityIdentity(raw string) string {
+	s := raw
+	switch {
+	case len(s) == 34 && s[0] == '{' && s[33] == '}':
+		s = s[1:33]
+	case len(s) == 41:
+		s = strings.TrimPrefix(s, "urn:uuid:")
+	}
+	if id, err := uuid.Parse(s); err == nil {
+		return id.String()
+	}
+	return raw
+}
+
+// Return the hops up to the last named exit. This includes intermediate
+// primary hops that could otherwise forward a stale grant to a paid exit.
+func (b *builder) checkChain(field string, e *Egress, users []string) []Egress {
+	var path []Egress
+	protected := 0
 	// Returning to a node on another exit need not be a loop.
 	seen := map[*Egress]bool{}
 	for e.Node != nil {
 		seen[e] = true
+		path = append(path, *e)
 		up := e.Node
 		target := up.Name
 		next := &up.Egress
 		if name := e.Chain.Exit; name != "" {
+			protected = len(path)
 			target += ":" + name
 			x := up.exit(name)
 			next = &x.Egress
@@ -250,10 +318,11 @@ func (b *builder) checkChain(field string, e *Egress, users []string) {
 		}
 		if seen[next] {
 			b.errorf("%s: chain loops back to %s", field, target)
-			return
+			return nil
 		}
 		e = next
 	}
+	return path[:protected]
 }
 
 func (b *builder) warp(n *Node, w config.Warp) *Warp {
@@ -317,12 +386,17 @@ func (x Exit) account(u *User, n *Node) Account {
 	// A dot can't occur in either name. Unlike a colon, it's legal in a
 	// Naive HTTP Basic username.
 	name := u.Name + "." + x.Name
-	mac := hmac.New(sha256.New, []byte(u.UUID))
-	mac.Write([]byte("princo/exit/v1/" + n.Name + "/" + name))
+	id := derivedUUID(u.UUID, "princo/exit/v1/"+n.Name+"/"+name)
+	return Account{Name: name, UUID: id, Exit: x.Name}
+}
+
+func derivedUUID(secret, scope string) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(scope))
 	id := uuid.UUID(mac.Sum(nil))
 	id[6] = id[6]&0x0f | 0x80
 	id[8] = id[8]&0x3f | 0x80
-	return Account{Name: name, UUID: id.String(), Exit: x.Name}
+	return id.String()
 }
 
 // RouteAccounts groups login names by exit for both routing and DNS.

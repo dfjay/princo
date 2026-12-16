@@ -141,17 +141,25 @@ users:
 `), 0o600))
 	_, _, err := runIn(t, dir, "secret", "gen")
 	require.NoError(t, err)
-	id := secretGet(t, dir, "nodes/de/chains/fr/home")
+	seed := secretGet(t, dir, "nodes/de/chains/fr/home")
+	require.NotEmpty(t, seed)
+	require.NotEqual(t, secretGet(t, dir, "nodes/de/chain"), seed)
+	f, err := loadFleet(&globalFlags{ConfigPaths: []string{path}, KeyPath: filepath.Join(dir, "key.txt")})
+	require.NoError(t, err)
+	de, _ := f.Node("de")
+	id := de.Exits[0].Egress.Chain.UUID
 	require.NotEmpty(t, id)
-	require.NotEqual(t, secretGet(t, dir, "nodes/de/chain"), id)
+	require.NotEqual(t, seed, id)
 	for _, node := range []string{"de", "fr"} {
 		out, _, err := runIn(t, dir, "render", "--node", node)
 		require.NoError(t, err)
 		require.Contains(t, out, id)
+		require.NotContains(t, out, seed)
 	}
 	out, _, err := runIn(t, dir, "render", "--user", "alice")
 	require.NoError(t, err)
 	require.NotContains(t, out, id)
+	require.NotContains(t, out, seed)
 	require.NotContains(t, out, "home.example.com")
 }
 

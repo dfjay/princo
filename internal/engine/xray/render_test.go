@@ -61,7 +61,19 @@ func TestExits(t *testing.T) {
 	require.Len(t, out, 7, "named and primary WARP share one outbound")
 	hop := out[5].(map[string]any)
 	require.Equal(t, "de/reality:warp", hop["tag"])
-	require.Equal(t, "3cdd102a-740f-460e-ae03-20199ac6e10c", hop["settings"].(map[string]any)["id"])
+	chainID := func(from, exit string) string {
+		t.Helper()
+		node, _ := f.Node(from)
+		for _, x := range node.Exits {
+			if x.Name == exit {
+				require.NotEmpty(t, x.Egress.Chain.UUID)
+				return x.Egress.Chain.UUID
+			}
+		}
+		t.Fatalf("no exit %s:%s", from, exit)
+		return ""
+	}
+	require.Equal(t, chainID("fi", "via-de"), hop["settings"].(map[string]any)["id"])
 	routing := cfg["routing"].(map[string]any)
 	require.Equal(t, "IPOnDemand", routing["domainStrategy"], "the named proxy guard is the only IP rule")
 	rules := routing["rules"].([]any)
@@ -74,7 +86,7 @@ func TestExits(t *testing.T) {
 	u, _ := f.User("alice")
 	for _, in := range cfg["inbounds"].([]any) {
 		settings := in.(map[string]any)["settings"].(map[string]any)
-		hop := map[string]any{"id": "3cdd102a-740f-460e-ae03-20199ac6e10b", "flow": vision, "email": "chain:relay:home"}
+		hop := map[string]any{"id": chainID("relay", "fi-home"), "flow": vision, "email": "chain:relay:home"}
 		if in.(map[string]any)["tag"] == "vless-reality-in" {
 			require.Contains(t, settings["clients"], hop)
 		} else {

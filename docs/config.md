@@ -61,8 +61,8 @@ can be shared without exposing them.
 | `nodes/<node>/reality` | the node's Reality private key |
 | `shared/hysteria2_obfs` | the Hysteria2 obfuscation password, shared by nodes with `obfs` |
 | `nodes/<node>/warp/{private_key,ipv4,ipv6}` | the node's WARP account |
-| `nodes/<node>/chain` | the UUID a chained node uses for primary upstream exits |
-| `nodes/<node>/chains/<upstream>/<exit>` | the UUID for a [named exit on another node](#chaining-to-an-exit) |
+| `nodes/<node>/chain` | the secret for hops to a node's primary exit |
+| `nodes/<node>/chains/<upstream>/<exit>` | the secret for a [named exit on another node](#chaining-to-an-exit) |
 | `nodes/<node>/api` | the secret of the engine's API, with `stats: true` or, on a node with any WARP exit, [`monitor`](#monitor) |
 | `nodes/<node>/monitor` | the UUID a node sends its reports with through the nodes of a channel's [`via`](#notify) |
 | `monitor/<channel>/token`, `monitor/<channel>/chat` | the bot and the chat of a Telegram channel of [`monitor`](#monitor) |
@@ -251,7 +251,7 @@ must then be a domain pointing at the node.
   by the node. It never uses the node's WARP or chain to get there.
 - `<node>` or `<node>:default`: through another node's primary exit over
   VLESS-Reality. For example, `egress: fr` on `de` uses `nodes/de/chain`
-  as its UUID on `fr`.
+  as its hop secret on `fr`.
 - `<node>:<exit>`: through a specific [named exit](#exits) on that node.
   The prefix `proxy:` is reserved for external gateways.
 
@@ -298,12 +298,15 @@ instead. Everyone using that route must then be allowed on `fr:residential`.
   the path and refuses a configuration that would widen access.
 - Chains can continue through further nodes but cannot return to the same
   exit on the same node. Node `direct` rules apply only on primary paths.
-- Run `princo secret gen` to create the hop UUIDs. Every reference from
+- Run `princo secret gen` to create the hop secrets. Every reference from
   `de` to `fr:residential` shares `nodes/de/chains/fr/residential`.
   The upstream sees a chain account (`chain:de:residential`), not Alice.
-  Updating the upstream alone **does not revoke** a user's access through
-  an old entry. Follow the [rollout order](deployment.md#rolling-out-chain-changes)
-  for new routes, shared subscription hosts and revocations.
+- For each hop leading to a named exit, including intermediate primary
+  hops, princo derives the login UUID from the hop secret and the entry
+  routes and user names that can reach it. Changing who can use a route
+  changes the UUID on both ends without needing a new secret. Reordering
+  a list has no effect. Chains using only primary exits keep their original
+  UUIDs. See [rolling out chain changes](deployment.md#rolling-out-chain-changes).
 
 ### `proxies`
 
