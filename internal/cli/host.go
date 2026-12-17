@@ -28,6 +28,13 @@ func newHostCommand() *cobra.Command {
 		Use:   "host",
 		Short: "Commands princo deploy runs on a node's host",
 	}
+	cmd.AddCommand(&cobra.Command{
+		Use: "format", Short: "Print the host bundle and monitor format supported by this binary", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			_, err := fmt.Fprintln(cmd.OutOrStdout(), bundle.Format)
+			return err
+		},
+	})
 	cmd.AddCommand(newHostApplyCommand())
 	cmd.AddCommand(newHostMonitorCommand())
 	return cmd

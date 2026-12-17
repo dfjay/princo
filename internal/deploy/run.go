@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/dfjay/princo/internal/bundle"
@@ -42,8 +43,8 @@ type facts struct {
 	arch, princo, node string
 	// Whether the host has the pinned releases.
 	engine, lego, frp bool
-	// monitor tells that its princo has host monitor.
-	monitor bool
+	// format covers both bundle retirement and tunnel-aware host monitoring.
+	format string
 	// openssl tells that it could read the certificates' domains.
 	openssl bool
 	// missing are the ACME certificates to issue.
@@ -56,12 +57,21 @@ type facts struct {
 // Deploy installs the node's packages and princo, issues the certificates
 // the host lacks, and applies the node's bundle.
 func (d *Deployer) Deploy(ctx context.Context, p *host.Plan, files, ruleSets map[string][]byte) error {
+	return d.locked(ctx, func(ctx context.Context) error {
+		return d.deploy(ctx, p, files, ruleSets)
+	})
+}
+
+func (d *Deployer) deploy(ctx context.Context, p *host.Plan, files, ruleSets map[string][]byte) error {
 	e, ok := engines[p.Engine]
 	if !ok {
 		return fmt.Errorf("princo deploy can't run engine %s yet", p.Engine)
 	}
 	f, err := d.probe(ctx, p)
 	if err != nil {
+		return err
+	}
+	if err := d.installPrinco(ctx, f); err != nil {
 		return err
 	}
 	d.logf("installing packages")
@@ -89,9 +99,6 @@ func (d *Deployer) Deploy(ctx context.Context, p *host.Plan, files, ruleSets map
 		if err := d.installLego(ctx, f); err != nil {
 			return err
 		}
-	}
-	if err := d.installPrinco(ctx, f, p.Monitor != nil); err != nil {
-		return err
 	}
 	if err := d.copyLinked(ctx, p, f.linked); err != nil {
 		return err
@@ -190,8 +197,8 @@ func (d *Deployer) probe(ctx context.Context, p *host.Plan) (facts, error) {
 			f.arch = value
 		case "princo":
 			f.princo = value
-		case "monitor":
-			f.monitor = true
+		case "format":
+			f.format = value
 		case "engine":
 			f.engine = true
 		case "frp":
@@ -336,6 +343,11 @@ func (d *Deployer) cleanup(ctx context.Context, p *host.Plan, e engineSpec) erro
 func ports(p *host.Plan) []string {
 	var out []string
 	for _, port := range p.TCPPorts {
+		// Never expose a tunnel control port to the world. Its operator
+		// must authorize the upstream's actual source address separately.
+		if slices.ContainsFunc(p.FRP, func(s host.FRPService) bool { return s.Binary == "frps" && s.ListenPort == port }) {
+			continue
+		}
 		out = append(out, fmt.Sprintf("%d/tcp", port))
 	}
 	if len(certificates(p, fleet.CertHTTP)) > 0 {
@@ -386,34 +398,29 @@ f=$(mktemp --suffix=.deb)
 trap 'rm -f "$f"' EXIT
 cat >"$f"
 dpkg -i "$f" >/dev/null
+[ "$(princo host format)" = %d ] || { echo "incompatible princo host format" >&2; exit 1; }
 `
 
-// installPrinco puts this princo's release or Deb on the host. A build
-// between releases has no .deb; it makes do with the host's princo, as the
-// bundle format refuses one too old, unless that can't run the monitor.
-func (d *Deployer) installPrinco(ctx context.Context, f facts, monitor bool) error {
+// The host reader must understand every emitted file, not merely expose
+// a monitor command. Never provision a node with an incompatible reader.
+func (d *Deployer) installPrinco(ctx context.Context, f facts) error {
 	deb := d.Deb
-	// The timer would run, and each run fail, with no one told.
-	unable := monitor && !f.monitor
-	switch {
-	case deb != nil:
-	case f.princo == d.Version && !unable:
-		return nil
-	case !strings.Contains(d.Version, "+"):
+	if deb == nil {
+		dev := strings.Contains(d.Version, "+")
+		if f.princo != "" && f.format == strconv.Itoa(bundle.Format) && (dev || f.princo == d.Version) {
+			return nil
+		}
+		if dev {
+			return fmt.Errorf("this development build requires princo host format %d; pass --princo-deb (just snapshot builds one)", bundle.Format)
+		}
 		var err error
-		if deb, err = d.Release(ctx, d.Version, f.arch); err != nil {
+		deb, err = d.Release(ctx, d.Version, f.arch)
+		if err != nil {
 			return err
 		}
-	case f.princo == "":
-		return fmt.Errorf("this princo, %s, isn't a release, so there's no .deb of it for the host; pass --princo-deb (just snapshot builds one)", d.Version)
-	case unable:
-		return fmt.Errorf("the host's princo, %s, has no host monitor, which monitor: runs there; pass --princo-deb (just snapshot builds one)", f.princo)
-	default:
-		d.logf("the host runs princo %s, this is %s", f.princo, d.Version)
-		return nil
 	}
 	d.logf("installing princo on the host")
-	return d.Remote.Run(ctx, installDeb, bytes.NewReader(deb), d.Log)
+	return d.Remote.Run(ctx, fmt.Sprintf(installDeb, bundle.Format), bytes.NewReader(deb), d.Log)
 }
 
 func (d *Deployer) apply(ctx context.Context, b *bundle.Bundle, check bool) error {

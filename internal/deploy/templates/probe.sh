@@ -27,8 +27,8 @@ fi
 command -v openssl >/dev/null && echo openssl
 if command -v princo >/dev/null; then
 	echo "princo $(princo version | cut -d' ' -f2)"
-	if princo host --help 2>/dev/null | grep -q '^  monitor '; then
-		echo monitor
+	if format=$(princo host format 2>/dev/null); then
+		echo "format $format"
 	fi
 fi
 {{- range .Certificates}}

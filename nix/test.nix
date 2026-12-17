@@ -80,6 +80,8 @@ in
         secretsDir = "${secretsDir}";
         inherit ruleData;
       };
+      # Only the private network between these two VMs admits the FRP client.
+      networking.firewall.interfaces.eth1.allowedTCPPorts = [ 7001 ];
       security.acme.acceptTerms = true;
       environment.systemPackages = [
         pkgs.xray

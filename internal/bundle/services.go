@@ -1,0 +1,89 @@
+package bundle
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os/exec"
+	"path"
+	"strings"
+)
+
+type serviceStatus struct {
+	active, enabled, runtime bool
+}
+
+type retiredService struct {
+	Unit
+	serviceStatus
+}
+
+// Query both properties rather than treating an error from is-active or
+// is-enabled as proof that an operator stopped or disabled the service.
+func systemdStatus(ctx context.Context, name string) (serviceStatus, error) {
+	out, err := exec.CommandContext(ctx, "systemctl", "show", "-p", "ActiveState", "-p", "UnitFileState", name).Output()
+	if err != nil {
+		return serviceStatus{}, fmt.Errorf("inspect %s: %w", name, err)
+	}
+	var active, enabled string
+	for line := range strings.Lines(string(out)) {
+		key, val, _ := strings.Cut(strings.TrimSpace(line), "=")
+		switch key {
+		case "ActiveState":
+			active = val
+		case "UnitFileState":
+			enabled = val
+		}
+	}
+	if active == "" || enabled == "" {
+		return serviceStatus{}, fmt.Errorf("incomplete systemd state for %s", name)
+	}
+	return serviceStatus{
+		active:  active == "active" || active == "activating" || active == "reloading",
+		enabled: enabled == "enabled" || enabled == "enabled-runtime",
+		runtime: enabled == "enabled-runtime",
+	}, nil
+}
+
+func (h *Host) restoreServices(ctx context.Context, services []retiredService, failed map[string]bool) error {
+	var errs []error
+	for _, s := range services {
+		if !s.enabled && !s.active {
+			continue
+		}
+		if err := h.restored(s.Files, failed); err != nil {
+			errs = append(errs, fmt.Errorf("not restoring %s: %w", s.Name, err))
+			continue
+		}
+		if s.enabled {
+			args := []string{"enable", "--quiet"}
+			if s.runtime {
+				args = append(args, "--runtime")
+			}
+			errs = append(errs, h.Run(ctx, "systemctl", append(args, s.Name)...))
+		}
+		if s.active {
+			errs = append(errs, h.Run(ctx, "systemctl", "start", s.Name))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (h *Host) restored(files []string, failed map[string]bool) error {
+	for _, file := range files {
+		for p := file; p != "/" && p != "."; p = path.Dir(p) {
+			if failed[p] {
+				return fmt.Errorf("failed to restore %s", p)
+			}
+		}
+		info, err := h.Root.Lstat(rel(file))
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return &fs.PathError{Op: "restore", Path: file, Err: fs.ErrInvalid}
+		}
+	}
+	return nil
+}

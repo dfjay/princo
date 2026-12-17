@@ -43,15 +43,19 @@ princo deploy --node nl --host admin@nl.example.com
 
 ### What a deploy does
 
-1. Installs nginx, its stream module and certbot when needed, and opens the
-   node's ports if ufw is active. Once the node is applied, princo closes the
-   ports it opened that the node no longer uses. Rules without its `princo`
-   comment, such as yours or those of older releases, stay.
-2. Installs the engine release pinned by this version of princo, verifying
+1. Locks the host for this SSH deployment through cleanup. Checks the
+   host-side bundle and monitor format (`princo host format`). Releases
+   install a matching princo after verifying its signature with cosign.
+   For a development build with an incompatible or missing host binary,
+   supply the new package with `--princo-deb PATH`. An incompatible host
+   cannot apply the bundle. This format is separate from the v1 YAML schema.
+2. Installs nginx, its stream module and certbot when needed, and opens VPN
+   and ACME ports if ufw is active. [Tunnel control ports](#reverse-tunnels)
+   require your own rules. After apply, princo closes ports it opened that
+   are no longer needed. Rules without its `princo` comment stay.
+3. Installs the engine release pinned by this version of princo, verifying
    its SHA-256 checksum. Engine files go under
    `/usr/local/lib/princo/<engine>-<version>`.
-3. Installs the matching princo release after verifying its signature with
-   cosign. Use `--princo-deb PATH` to supply a local `.deb` instead.
 4. Obtains missing TLS certificates: certbot over HTTP-01, and over DNS-01
    the lego release pinned by this version of princo, verified by its
    SHA-256 under `/usr/local/lib/princo-lego`. The certbot timer and
@@ -261,6 +265,19 @@ For an [FRP hop](config.md#tunnels) from `ru` through `nl`, the network must
 allow new TCP connections **from nl to ru** on the configured `listen_port`.
 Reversing the connection cannot fix a block in both directions. Try one
 pair before moving other routes.
+
+Set a source-restricted rule on the entry for the upstream's actual
+egress IP, in both host and provider firewalls. For example, after checking
+that `princo-frps-nl.service` owns TCP 7001, with the example IP replaced:
+
+```bash
+sudo ufw allow proto tcp from 203.0.113.10 to any port 7001
+```
+
+Neither SSH deploy nor NixOS opens tunnel control ports to all sources.
+On NixOS use a source-specific firewall rule or a private interface.
+Never expose the local forwarding port. Remove your rule when retiring
+the tunnel.
 
 ```bash
 princo secret gen

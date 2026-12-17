@@ -9,7 +9,7 @@ import (
 )
 
 // Format changes when an older princo would apply a newer bundle wrongly.
-const Format = 1
+const Format = 2
 
 type Bundle struct {
 	Format int    `json:"format"`

@@ -13,6 +13,7 @@ nodes:
         public_key: <public key>
     exits:
       default: nl
+    # Allow TCP 7001 only from nl in both the host and provider firewalls.
     tunnels:
       nl: { type: frp, listen_port: 7001 }
 

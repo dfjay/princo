@@ -54,6 +54,7 @@ type Host struct {
 	GroupID func(name string) (int, error)
 	// Settle is how long restarted units must stay up.
 	Settle time.Duration
+	status func(context.Context, string) (serviceStatus, error)
 }
 
 func NewHost() (*Host, error) {
@@ -61,7 +62,7 @@ func NewHost() (*Host, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Host{Root: root, Run: run, GroupID: groupID, Settle: 3 * time.Second}, nil
+	return &Host{Root: root, Run: run, GroupID: groupID, status: systemdStatus, Settle: 3 * time.Second}, nil
 }
 
 func run(ctx context.Context, name string, args ...string) error {
@@ -87,7 +88,8 @@ type state struct {
 	Node  string   `json:"node"`
 	Files []string `json:"files"`
 	// Services the bundle enabled from its own unit files, not e.g. nginx.
-	Services []string `json:"services,omitempty"`
+	Services     []string            `json:"services,omitempty"`
+	ServiceFiles map[string][]string `json:"service_files,omitempty"`
 }
 
 // entry is a regular file's content and attributes, or its absence.
@@ -116,7 +118,7 @@ type dirChange struct {
 
 type prepared struct {
 	changes []Change
-	retire  []string
+	retire  []Unit
 	files   []fileChange
 	dirs    []dirChange
 }
@@ -149,58 +151,62 @@ func (h *Host) Apply(ctx context.Context, b *Bundle) ([]Change, error) {
 	}
 	for _, d := range b.Dirs {
 		if err := h.makeDir(d); err != nil {
-			return nil, errors.Join(err, h.undo(nil, p.dirs))
+			return nil, errors.Join(err, h.undo(nil, p.dirs, nil))
 		}
 	}
-	// Removing a unit file doesn't stop an already running process. Free
-	// its ports before starting replacements, while systemd still knows it.
+	// Free ports before replacements start. Keep the state commit in the
+	// same transaction: a failed save must not leave a stale inventory.
 	rollback := context.WithoutCancel(ctx)
-	restore := func(names []string) error {
-		var errs []error
-		for _, name := range names {
-			errs = append(errs, h.Run(rollback, "systemctl", "enable", "--now", "--quiet", name))
+	var retired []retiredService
+	created := map[string]bool{}
+	undo := func(files []fileChange, changed map[string]bool) error {
+		failed := map[string]bool{}
+		err := h.undo(files, p.dirs, failed)
+		if err == nil && changed != nil {
+			err = h.restart(rollback, b.Units, changed, created)
+		} else if err != nil {
+			err = errors.Join(fmt.Errorf("putting the old files back: %w", err), h.daemonReload(rollback, changed))
 		}
-		return errors.Join(errs...)
+		return errors.Join(err, h.restoreServices(rollback, retired, failed))
 	}
-	for i, name := range p.retire {
-		if err := h.Run(ctx, "systemctl", "disable", "--now", "--quiet", name); err != nil {
-			return nil, errors.Join(err, h.undo(nil, p.dirs), restore(p.retire[:i+1]))
+	for _, u := range p.retire {
+		status, err := h.status(ctx, u.Name)
+		if err != nil {
+			return nil, errors.Join(err, undo(nil, nil))
+		}
+		retired = append(retired, retiredService{u, status})
+		args := []string{"disable", "--now", "--quiet"}
+		if status.runtime {
+			args = append(args, "--runtime")
+		}
+		if err := h.Run(ctx, "systemctl", append(args, u.Name)...); err != nil {
+			return nil, errors.Join(err, undo(nil, nil))
 		}
 	}
 	changed := map[string]bool{}
-	created := map[string]bool{}
 	for i, fc := range p.files {
 		if err := h.put(fc.path, fc.new); err != nil {
-			return nil, errors.Join(err, h.undo(p.files[:i], p.dirs), restore(p.retire))
+			return nil, errors.Join(err, undo(p.files[:i], nil))
 		}
 		changed[fc.path] = true
 		if !fc.old.exists {
 			created[fc.path] = true
 		}
 	}
-	if err := h.activate(ctx, b.Units, changed); err != nil {
-		// A newly installed unit has no previous definition to restart.
-		var old []Unit
+	err = h.activate(ctx, b.Units, changed)
+	if err == nil && !b.Partial {
+		err = h.saveState(b)
+	}
+	if err != nil {
 		for _, u := range b.Units {
 			if created[systemdDir+u.Name] {
 				err = errors.Join(err, h.Run(rollback, "systemctl", "disable", "--now", "--quiet", u.Name))
-			} else {
-				old = append(old, u)
 			}
 		}
-		if uerr := h.undo(p.files, p.dirs); uerr != nil {
-			return nil, errors.Join(err, fmt.Errorf("putting the old files back: %w", uerr))
-		}
-		// Even when ctx is what failed the apply.
-		if rerr := errors.Join(h.restart(rollback, old, changed), restore(p.retire)); rerr != nil {
-			return nil, errors.Join(err, fmt.Errorf("the old files are back, but: %w", rerr))
+		if rerr := undo(p.files, changed); rerr != nil {
+			return nil, errors.Join(err, rerr)
 		}
 		return nil, fmt.Errorf("%w; the old files are back", err)
-	}
-	if !b.Partial {
-		if err := h.saveState(b); err != nil {
-			return nil, err
-		}
 	}
 	return p.changes, nil
 }
@@ -263,9 +269,21 @@ func (h *Host) prepare(b *Bundle) (*prepared, error) {
 		return p, nil
 	}
 	for _, name := range st.Services {
-		if !wanted[systemdDir+name] {
-			p.retire = append(p.retire, name)
+		file := systemdDir + name
+		if wanted[file] {
+			continue
 		}
+		// A preceding interrupted apply may already have removed it.
+		if _, err := h.Root.Lstat(rel(file)); errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		files := st.ServiceFiles[name]
+		if len(files) == 0 {
+			files = []string{file}
+		}
+		p.retire = append(p.retire, Unit{Name: name, Files: files})
 	}
 	for _, f := range st.Files {
 		if wanted[f] {
@@ -330,10 +348,10 @@ func (h *Host) activate(ctx context.Context, units []Unit, changed map[string]bo
 }
 
 // restart brings the units whose files changed back onto the old files.
-func (h *Host) restart(ctx context.Context, units []Unit, changed map[string]bool) error {
+func (h *Host) restart(ctx context.Context, units []Unit, changed, created map[string]bool) error {
 	errs := []error{h.daemonReload(ctx, changed)}
 	for _, u := range units {
-		if touched(u, changed) {
+		if !created[systemdDir+u.Name] && touched(u, changed) {
 			errs = append(errs, h.restartUnit(ctx, u, changed))
 		}
 	}
@@ -367,15 +385,25 @@ func touched(u Unit, changed map[string]bool) bool {
 	return false
 }
 
-// undo puts the files back as they were, last change first, and gives the
-// directories their modes and groups back.
-func (h *Host) undo(files []fileChange, dirs []dirChange) error {
+// undo keeps going after failures. Only services depending on a failed
+// file or parent directory must be excluded from recovery.
+func (h *Host) undo(files []fileChange, dirs []dirChange, failed map[string]bool) error {
 	var errs []error
+	record := func(p string, err error) {
+		if err == nil {
+			return
+		}
+		if failed != nil {
+			failed[p] = true
+		}
+		errs = append(errs, err)
+	}
 	for _, fc := range slices.Backward(files) {
-		errs = append(errs, h.put(fc.path, fc.old))
+		record(fc.path, h.put(fc.path, fc.old))
 	}
 	for _, d := range dirs {
-		errs = append(errs, h.Root.Chmod(rel(d.path), d.mode), h.Root.Chown(rel(d.path), -1, d.gid))
+		record(d.path, h.Root.Chmod(rel(d.path), d.mode))
+		record(d.path, h.Root.Chown(rel(d.path), -1, d.gid))
 	}
 	return errors.Join(errs...)
 }
@@ -514,13 +542,14 @@ func (h *Host) loadState() (state, error) {
 }
 
 func (h *Host) saveState(b *Bundle) error {
-	st := state{Node: b.Node, Files: make([]string, len(b.Files))}
+	st := state{Node: b.Node, Files: make([]string, len(b.Files)), ServiceFiles: map[string][]string{}}
 	for i, f := range b.Files {
 		st.Files[i] = f.Path
 	}
 	for _, u := range b.Units {
 		if strings.HasSuffix(u.Name, ".service") && slices.Contains(u.Files, systemdDir+u.Name) {
 			st.Services = append(st.Services, u.Name)
+			st.ServiceFiles[u.Name] = u.Files
 		}
 	}
 	data, err := json.Marshal(st)
