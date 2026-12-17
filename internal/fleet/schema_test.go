@@ -155,6 +155,37 @@ func TestIndependentValidationErrors(t *testing.T) {
 	}
 }
 
+func TestSelectorDiagnostics(t *testing.T) {
+	_, err := grouped(t, groupedFleet+`
+client:
+  groups:
+    proxy: { nodes: &bad [missing, other, b, b], relay: *bad }
+monitor:
+  notify:
+    ops: { type: webhook, via: *bad }
+  reach:
+    - { from: *bad, to: *bad }
+`)
+	require.Error(t, err)
+	lines := strings.Split(err.Error(), "\n")
+	for _, field := range []string{"client.groups.proxy.nodes", "client.groups.proxy.relay", "monitor.notify.ops.via", "monitor.reach[0].from", "monitor.reach[0].to"} {
+		for _, problem := range []string{`unknown node "missing"`, `unknown node "other"`, `duplicate node "b"`} {
+			require.Contains(t, lines, field+": "+problem)
+		}
+	}
+}
+
+func TestTunnelDiagnostics(t *testing.T) {
+	src := strings.Replace(groupedFleet, "listen_port: 7001", "listen_port: 443", 1)
+	src = strings.Replace(src, "    tunnels:", "    tunnels:\n      missing: { type: frp, listen_port: 7002 }", 1)
+	cfg, err := config.Parse([]byte(src))
+	require.NoError(t, err)
+	_, err = Build(cfg, secrets.NewStore(map[string]any{}))
+	require.ErrorContains(t, err, "nodes.a.tunnels.b.listen_port:")
+	require.ErrorContains(t, err, "nodes.a.tunnels.b: resolve !secret nodes/a/frp/b")
+	require.NotContains(t, err.Error(), "nodes/a/frp/missing")
+}
+
 func TestGroupedValidation(t *testing.T) {
 	for _, tc := range []struct{ old, replace, want string }{
 		{"listen_port: 7001", "listen_port: 7001, local_port: 0", "local_port"},

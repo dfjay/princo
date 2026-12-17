@@ -136,10 +136,15 @@ func (b *builder) tunnels() {
 			case len(up.Dials(n.Engine)) == 0:
 				b.errorf("%s: %s cannot dial upstream Reality over %s", where, n.Engine, kinds(up.Reality.Transports))
 			}
+			// A bad port is independent of the link credential. Never build
+			// secret paths from invalid or unresolved endpoint names.
+			var token string
+			if ok && up != n && ValidName(n.Name) && ValidName(name) && c.Type == "frp" {
+				token = b.filled(where, nil, "nodes/"+n.Name+"/frp/"+name, SecretPassword)
+			}
 			if len(b.errs) != before {
 				continue
 			}
-			token := b.filled(where, nil, "nodes/"+n.Name+"/frp/"+name, SecretPassword)
 			t := &Tunnel{Entry: n, Upstream: up, ListenPort: c.ListenPort, LocalPort: local, Token: token}
 			n.Tunnels = append(n.Tunnels, t)
 			up.IncomingTunnels = append(up.IncomingTunnels, t)

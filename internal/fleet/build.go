@@ -465,12 +465,9 @@ func (b *builder) channel(where, name string, c config.Channel) Channel {
 		b.errorf("%s.type: want telegram or webhook, got %q", where, c.Type)
 	}
 	if !c.Via.Empty() {
-		sel, err := b.parseSelector(c.Via)
-		switch {
-		case err != nil:
-			b.errorf("%s.via: %v", where, err)
-		case slices.ContainsFunc(b.f.Nodes, func(n *Node) bool { return !sel.Matches(n) }) &&
-			!slices.ContainsFunc(b.f.Nodes, func(n *Node) bool { return sel.Matches(n) && n.Reality != nil }):
+		sel, ok := b.parseSelector(where+".via", c.Via)
+		if ok && slices.ContainsFunc(b.f.Nodes, func(n *Node) bool { return !sel.Matches(n) }) &&
+			!slices.ContainsFunc(b.f.Nodes, func(n *Node) bool { return sel.Matches(n) && n.Reality != nil }) {
 			// The nodes it leaves out have no one to report through.
 			b.errorf("%s.via: no node with reality matches %s", where, c.Via)
 		}
@@ -491,11 +488,8 @@ func (b *builder) filled(where string, ref *secrets.SecretOrPlain, convention st
 
 // selector parses s, which must select a node.
 func (b *builder) selector(where string, s config.NodeSelector) Selector {
-	sel, err := b.parseSelector(s)
-	switch {
-	case err != nil:
-		b.errorf("%s: %v", where, err)
-	case !slices.ContainsFunc(b.f.Nodes, sel.Matches):
+	sel, ok := b.parseSelector(where, s)
+	if ok && !slices.ContainsFunc(b.f.Nodes, sel.Matches) {
 		b.errorf("%s: no node matches %s", where, s)
 	}
 	return sel
@@ -848,10 +842,7 @@ func (b *builder) buildClient(where string, c config.Client) Client {
 		if name == "direct" {
 			b.errorf("%s: \"direct\" is reserved", w)
 		}
-		sel, err := b.parseSelector(g.Nodes)
-		if err != nil {
-			b.errorf("%s.nodes: %w", w, err)
-		}
+		sel, valid := b.parseSelector(w+".nodes", g.Nodes)
 		if g.Exits != nil && len(g.Exits) == 0 {
 			b.errorf("%s.exits: empty list", w)
 		}
@@ -867,13 +858,12 @@ func (b *builder) buildClient(where string, c config.Client) Client {
 		}
 		var relay *Selector
 		if !g.Relay.Empty() {
-			switch r, err := b.parseSelector(g.Relay); {
-			case err != nil:
-				b.errorf("%s.relay: %w", w, err)
-			case !slices.ContainsFunc(b.f.Nodes, func(n *Node) bool { return r.Matches(n) && len(n.Dials(ClientEngine)) > 0 }):
-				b.errorf("%s.relay: no node with reality over a transport the profiles speak matches %s", w, g.Relay)
-			default:
-				relay = &r
+			if r, ok := b.parseSelector(w+".relay", g.Relay); ok {
+				if !slices.ContainsFunc(b.f.Nodes, func(n *Node) bool { return r.Matches(n) && len(n.Dials(ClientEngine)) > 0 }) {
+					b.errorf("%s.relay: no node with reality over a transport the profiles speak matches %s", w, g.Relay)
+				} else {
+					relay = &r
+				}
 			}
 		}
 		if g.Fallback != "" && g.Fallback != "direct" && (g.Fallback == name || !slices.Contains(groups, g.Fallback)) {
@@ -892,7 +882,7 @@ func (b *builder) buildClient(where string, c config.Client) Client {
 		if def == "direct" && !g.IncludeDirect {
 			b.errorf("%s.default: direct needs include_direct: true", w)
 		}
-		if !slices.Contains([]string{"first", "auto", "direct"}, def) && err == nil {
+		if !slices.Contains([]string{"first", "auto", "direct"}, def) && valid {
 			if why := b.notMember(def, sel, relay, g.Exits); why != "" {
 				b.errorf("%s.default: want first, auto, direct or a member of the group such as fr/reality or fr/reality@ru; %q %s", w, def, why)
 			}
@@ -1092,38 +1082,41 @@ func (b *builder) dns(where string, c *config.DNS, groups []string) *DNS {
 	return d
 }
 
-func (b *builder) parseSelector(s config.NodeSelector) (Selector, error) {
+func (b *builder) parseSelector(where string, s config.NodeSelector) (Selector, bool) {
 	if s.Names != nil {
 		if len(s.Names) == 0 {
-			return Selector{}, errors.New("empty list of nodes")
+			b.errorf("%s: empty list of nodes", where)
+			return Selector{}, false
 		}
-		var errs []error
+		before := len(b.errs)
 		seen := make(map[string]bool, len(s.Names))
 		for _, name := range s.Names {
 			if seen[name] {
-				errs = append(errs, fmt.Errorf("duplicate node %q", name))
+				b.errorf("%s: duplicate node %q", where, name)
 			} else if _, ok := b.f.Node(name); !ok {
-				errs = append(errs, fmt.Errorf("unknown node %q", name))
+				b.errorf("%s: unknown node %q", where, name)
 			}
 			seen[name] = true
 		}
-		if len(errs) > 0 {
-			return Selector{}, errors.Join(errs...)
+		if len(b.errs) != before {
+			return Selector{}, false
 		}
-		return Selector{Names: s.Names}, nil
+		return Selector{Names: s.Names}, true
 	}
 	if s.Expr == "" || s.Expr == "all" {
-		return Selector{All: true}, nil
+		return Selector{All: true}, true
 	}
 	expr, negated := strings.CutPrefix(s.Expr, "!")
 	tag, ok := strings.CutPrefix(expr, "tag:")
 	if !ok || tag == "" {
-		return Selector{}, fmt.Errorf("want tag:<name>, !tag:<name>, all or a list of nodes, got %q", s.Expr)
+		b.errorf("%s: want tag:<name>, !tag:<name>, all or a list of nodes, got %q", where, s.Expr)
+		return Selector{}, false
 	}
 	if !slices.ContainsFunc(b.f.Nodes, func(n *Node) bool { return n.HasTag(tag) }) {
-		return Selector{}, fmt.Errorf("unknown tag %q", tag)
+		b.errorf("%s: unknown tag %q", where, tag)
+		return Selector{}, false
 	}
-	return Selector{Tag: tag, Negate: negated}, nil
+	return Selector{Tag: tag, Negate: negated}, true
 }
 
 // parseDNSAddress accepts udp://, tcp://, tls://, https://, quic:// URLs
