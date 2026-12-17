@@ -53,7 +53,7 @@ func TestFRP(t *testing.T) {
 	require.Equal(t, []any{fleet.RelayIP}, sniff["ipsExcluded"])
 	require.Contains(t, cfg["routing"].(map[string]any)["rules"], map[string]any{
 		"user": []any{"bob"}, "network": "tcp", "ip": []any{fleet.RelayIP},
-		"port": "17002", "outboundTag": "frp:us",
+		"port": "17002", "outboundTag": "relay:us",
 	})
 	obs := cfg["outbounds"].([]any)
 	hop := obs[0].(map[string]any)["settings"].(map[string]any)
@@ -63,21 +63,21 @@ func TestFRP(t *testing.T) {
 	var relay map[string]any
 	for _, ob := range obs {
 		o := ob.(map[string]any)
-		if o["tag"] == "frp:us" {
+		if o["tag"] == "relay:us" {
 			relay = o
 		}
 	}
 	require.Equal(t, "vless", relay["protocol"])
-	require.Equal(t, us.FRPClients[0].RelayAccount().UUID, relay["settings"].(map[string]any)["id"])
+	require.Equal(t, us.IncomingTunnels[0].RelayAccount().UUID, relay["settings"].(map[string]any)["id"])
 	require.Equal(t, "reality", relay["streamSettings"].(map[string]any)["security"])
 	xrayCheck(t, data)
 	us.Engine = fleet.Xray
 	data, err = New().RenderServer(f, "us")
 	require.NoError(t, err)
 	require.NoError(t, json.Unmarshal(data, &cfg))
-	require.Contains(t, cfg["routing"].(map[string]any)["rules"], map[string]any{"user": []any{"frp:relay"}, "outboundTag": "block"})
+	require.Contains(t, cfg["routing"].(map[string]any)["rules"], map[string]any{"user": []any{"relay:relay"}, "outboundTag": "block"})
 	require.Contains(t, cfg["outbounds"], map[string]any{
-		"protocol": "freedom", "tag": "frp:in:listener",
+		"protocol": "freedom", "tag": "relay:in:listener",
 		"settings": map[string]any{
 			"redirect": "127.0.0.1:443",
 			"finalRules": []any{map[string]any{

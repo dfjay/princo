@@ -84,18 +84,18 @@ func TestFRP(t *testing.T) {
 	require.Equal(t, 17002.0, out["monitor:us"]["server_port"])
 	require.Contains(t, cfg["route"].(map[string]any)["rules"], map[string]any{
 		"auth_user": []any{"bob"}, "network": "tcp", "ip_cidr": fleet.RelayIP + "/32", "port": 17002.0,
-		"action": "route", "outbound": "frp:us",
+		"action": "route", "outbound": "relay:us",
 	})
-	hop := out["frp:us"]
+	hop := out["relay:us"]
 	require.Equal(t, "vless", hop["type"])
 	require.Equal(t, 17002.0, hop["server_port"])
-	require.Equal(t, us.FRPClients[0].RelayAccount().UUID, hop["uuid"])
+	require.Equal(t, us.IncomingTunnels[0].RelayAccount().UUID, hop["uuid"])
 	require.Equal(t, us.Reality.PublicKey, hop["tls"].(map[string]any)["reality"].(map[string]any)["public_key"])
 	receiver := renderJSON(t, e.RenderServer, f, "us")
 	rules := receiver["route"].(map[string]any)["rules"].([]any)
-	require.Contains(t, rules, map[string]any{"auth_user": "frp:relay", "action": "reject"})
+	require.Contains(t, rules, map[string]any{"auth_user": []any{"relay:relay"}, "action": "reject"})
 	require.Contains(t, rules, map[string]any{
-		"auth_user": "frp:relay", "network": "tcp", "ip_cidr": fleet.RelayIP + "/32", "port": 17002.0,
+		"auth_user": []any{"relay:relay"}, "network": "tcp", "ip_cidr": fleet.RelayIP + "/32", "port": 17002.0,
 		"action": "route", "outbound": "direct", "override_address": "127.0.0.1", "override_port": 443.0,
 	})
 	profile := outboundsByTag(t, renderJSON(t, client(e, engine.AnyPlatform), f, "bob"))
@@ -200,7 +200,7 @@ func TestMux(t *testing.T) {
 		cfg := renderJSON(t, e.RenderServer, f, node)
 		return cfg["inbounds"].([]any)[0].(map[string]any)["listen_port"]
 	}
-	require.EqualValues(t, engine.MuxRealityPort, listenPort("de"), "de shares 443 with naive and a site")
+	require.EqualValues(t, fleet.MuxRealityPort, listenPort("de"), "de shares 443 with naive and a site")
 	require.EqualValues(t, 443, listenPort("us"), "us has only reality")
 }
 

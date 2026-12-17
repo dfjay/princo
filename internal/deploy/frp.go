@@ -22,7 +22,7 @@ var frp = engineSpec{
 
 func addFRP(b *bundle.Bundle, s host.FRPService, files map[string][]byte) error {
 	bin := path.Join(frp.dir(), s.Binary)
-	name := "princo-" + s.Name + ".service"
+	name := s.Unit()
 	unit := path.Join("/etc/systemd/system", name)
 	data, err := execute("princo-frp.service", map[string]any{
 		"Service": s, "Bin": bin, "Dir": FilesDir,

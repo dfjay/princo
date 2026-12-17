@@ -25,7 +25,7 @@ func TestFRP(t *testing.T) {
 	require.NotEqual(t, relay["frps-de.crt"], relay["frps-us.crt"])
 	var checks monitor.Config
 	require.NoError(t, json.Unmarshal(relay[MonitorFile], &checks))
-	require.Contains(t, checks.Reach, monitor.Target{Node: "de", Address: "127.0.0.1", Port: 17001, ServerName: f.Nodes[0].Reality.ServerName, Tunnel: true})
+	require.Contains(t, checks.Reach, monitor.Target{Node: "de", Address: "127.0.0.1", Port: 17001, ServerName: f.Nodes[0].Reality.ServerName, TunnelUnit: "princo-frps-de.service"})
 
 	for name, local := range map[string]int{"de": fleet.MuxRealityPort, "us": 443} {
 		up, err := Files(f, name)
@@ -45,14 +45,16 @@ func TestFRP(t *testing.T) {
 	}
 
 	entry, _ := f.Node("relay")
-	for _, link := range entry.FRP {
+	for _, link := range entry.Tunnels {
 		link.Token = secrets.Placeholder("nodes/relay/frp/" + link.Upstream.Name)
 	}
 	for _, name := range []string{"relay", "us", "de"} {
 		p, err := NewPlan(f, name, func(s string) (string, int) { return "sops:test.yaml#" + s, 0 })
 		require.NoError(t, err)
 		if name == "relay" {
-			require.Equal(t, []int{443, 7001, 7002}, p.TCPPorts)
+			require.Equal(t, []int{443}, p.TCPPorts)
+			require.Equal(t, 7001, p.FRP[0].ListenPort)
+			require.Equal(t, 7002, p.FRP[1].ListenPort)
 			require.Contains(t, secretPaths(p), "nodes/relay/frp/us")
 			require.Contains(t, secretPaths(p), "nodes/relay/frp/de")
 		} else {

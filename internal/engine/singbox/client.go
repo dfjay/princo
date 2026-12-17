@@ -405,7 +405,7 @@ func (c *clientView) outbounds() []any {
 			relayed[tag] = true
 			ob := realityOutbound(p.exit, dial(p.exit), p.account.UUID, tag)
 			if t := p.relay.TunnelTo(p.exit); t != nil {
-				ob["server"], ob["server_port"] = fleet.RelayIP, t.ProxyPort
+				ob["server"], ob["server_port"] = fleet.RelayIP, t.LocalPort
 			}
 			ob["detour"] = c.user.Client.Name(c.user, p.relay, dial(p.relay).Protocol())
 			out = append(out, ob)

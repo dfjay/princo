@@ -343,11 +343,6 @@ func (d *Deployer) cleanup(ctx context.Context, p *host.Plan, e engineSpec) erro
 func ports(p *host.Plan) []string {
 	var out []string
 	for _, port := range p.TCPPorts {
-		// Never expose a tunnel control port to the world. Its operator
-		// must authorize the upstream's actual source address separately.
-		if slices.ContainsFunc(p.FRP, func(s host.FRPService) bool { return s.Binary == "frps" && s.ListenPort == port }) {
-			continue
-		}
 		out = append(out, fmt.Sprintf("%d/tcp", port))
 	}
 	if len(certificates(p, fleet.CertHTTP)) > 0 {

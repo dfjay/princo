@@ -16,9 +16,8 @@ const (
 	// one <tag>.srs each for sing-box, geosite.dat and geoip.dat for xray.
 	RuleSetDir = "/var/lib/princo/rules"
 	// CertDir holds <certificate name>/{fullchain,key}.pem.
-	CertDir        = "/var/lib/princo/certs"
-	MuxRealityPort = fleet.MuxRealityPort
-	MuxNaivePort   = fleet.MuxNaivePort
+	CertDir      = "/var/lib/princo/certs"
+	MuxNaivePort = fleet.MuxNaivePort
 	// LoopbackInterface binds the engine's listeners behind the
 	// multiplexer, on :: for both 127.0.0.1 and ::1.
 	LoopbackInterface = "lo"
@@ -99,6 +98,54 @@ func ServerRules(n *fleet.Node, accounts map[string][]string) []ServerRule {
 	// Only the primary route remains after the named exits.
 	guard(n.Egress, nil)
 	return rules
+}
+
+// RelayListener is a private outbound to the receiving node's own
+// Reality listener. Node names cannot contain colons.
+const RelayListener = "relay:in:listener"
+
+type RelayRule struct {
+	Users    []string
+	Port     int
+	Outbound string
+	Reject   bool
+}
+
+type RelayHop struct {
+	Upstream  *fleet.Node
+	UUID, Tag string
+}
+
+type Relays struct {
+	Rules    []RelayRule
+	Hops     []RelayHop
+	Listener bool
+}
+
+// RelayRoutes runs before ordinary destination rules on both engines.
+// Only the marker TCP socket is allowed for each link account; deny
+// everything else before another route could pick up its traffic.
+func RelayRoutes(n *fleet.Node) Relays {
+	var p Relays
+	for _, t := range n.IncomingTunnels {
+		if len(t.RelayUsers) == 0 {
+			continue
+		}
+		users := []string{t.RelayAccount().Name}
+		p.Listener = true
+		p.Rules = append(p.Rules,
+			RelayRule{Users: users, Port: t.LocalPort, Outbound: RelayListener},
+			RelayRule{Users: users, Reject: true})
+	}
+	for _, t := range n.Tunnels {
+		if len(t.RelayUsers) == 0 {
+			continue
+		}
+		tag := "relay:" + t.Upstream.Name
+		p.Rules = append(p.Rules, RelayRule{Users: t.RelayUsers, Port: t.LocalPort, Outbound: tag})
+		p.Hops = append(p.Hops, RelayHop{Upstream: t.Upstream, UUID: t.RelayAccount().UUID, Tag: tag})
+	}
+	return p
 }
 
 // MonitorInbound is the SOCKS proxy of a server config that the monitor

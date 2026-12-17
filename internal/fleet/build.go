@@ -80,7 +80,7 @@ func Build(cfg *config.Config, sec secrets.Getter) (*Fleet, error) {
 	b.subscription()
 	b.certificates()
 	b.monitor()
-	b.frp()
+	b.tunnels()
 	b.checkChains()
 	b.realityNames()
 	b.ruleData()
@@ -317,16 +317,20 @@ func hostPort(s string) (string, int, bool) {
 	return host, int(p), err == nil && perr == nil && p != 0 && (aerr == nil || len(host) <= 253 && hostnameRe.MatchString(host))
 }
 
+func localHost(host string) bool {
+	ip, err := netip.ParseAddr(host)
+	return err == nil && (ip.IsLoopback() || ip.IsUnspecified()) || strings.EqualFold(strings.TrimSuffix(host, "."), "localhost")
+}
+
 // loopsBack reports whether n's Reality target is where its own Reality
 // listens: 443 on the node, or behind the multiplexer, which sends
 // whatever it doesn't route to Reality. Names are compared, not resolved:
 // another name of the node gets through, as docs/config.md warns.
 func loopsBack(n *Node) bool {
 	host, port := n.Reality.TargetHost, n.Reality.TargetPort
-	ip, err := netip.ParseAddr(host)
-	local := err == nil && (ip.IsLoopback() || ip.IsUnspecified()) || strings.EqualFold(host, "localhost")
+	local := localHost(host)
 	own := local || strings.EqualFold(host, n.Address)
-	return own && (port == 443 || local && n.Mux() && port == MuxRealityPort)
+	return own && (port == 443 || local && port == n.RealityPort())
 }
 
 // xrayLimits reports what an xray node can't do that sing-box can.

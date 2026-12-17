@@ -57,7 +57,7 @@ func TestTunnelIndependentOfGroups(t *testing.T) {
 	require.Equal(t, EgressDirect, b.Egress.Kind)
 	require.Equal(t, "www.example.org", a.Reality.ServerName)
 	require.Equal(t, []string{"both"}, a.TunnelTo(b).RelayUsers)
-	port := a.TunnelTo(b).ProxyPort
+	port := a.TunnelTo(b).LocalPort
 	require.GreaterOrEqual(t, port, 10000)
 	require.Less(t, port, 30000)
 
@@ -78,7 +78,7 @@ monitor:
 	b, _ = after.Node("b")
 	c, _ := after.Node("c")
 	require.Equal(t, []string{"both"}, a.TunnelTo(b).RelayUsers)
-	require.Equal(t, port, a.TunnelTo(b).ProxyPort)
+	require.Equal(t, port, a.TunnelTo(b).LocalPort)
 	require.Equal(t, []*Node{c}, after.Reaches(a))
 	require.Equal(t, []*Node{b, c}, a.MonitorVia)
 	g := after.Client.Groups
@@ -112,6 +112,39 @@ func TestInaccessibleGroupNeedsExplicitFallback(t *testing.T) {
 		u, _ := f.User("entry")
 		require.Equal(t, "direct", u.ResolveGroup("proxy"))
 	}
+}
+
+func TestTunnelSocketConflicts(t *testing.T) {
+	for _, tc := range []struct {
+		field, host string
+		port        int
+	}{
+		{"passthrough", "127.0.0.1", 17001}, {"passthrough", "localhost", 7001},
+		{"target", "[::1]", 17001}, {"target", "127.0.0.1", 7001},
+	} {
+		src := strings.Replace(groupedFleet, "listen_port: 7001", "listen_port: 7001, local_port: 17001", 1)
+		addr := fmt.Sprintf("%s:%d", tc.host, tc.port)
+		if tc.field == "passthrough" {
+			src = strings.Replace(src, "tags: [domestic]", `passthrough: { endpoint.example.org: "`+addr+`" }`, 1)
+		} else {
+			src = strings.Replace(src, "public_key: a", `public_key: a, target: "`+addr+`"`, 1)
+		}
+		_, err := grouped(t, src)
+		require.ErrorContains(t, err, fmt.Sprintf("port %d already used", tc.port))
+		_, err = grouped(t, strings.Replace(src, addr, fmt.Sprintf("other.example.org:%d", tc.port), 1))
+		require.NoError(t, err)
+	}
+}
+
+func TestRelayOnlyUpstreams(t *testing.T) {
+	src := strings.Replace(groupedFleet, "default: b", "default: direct", 1)
+	f, err := grouped(t, src)
+	require.NoError(t, err)
+	require.Equal(t, []*Node{f.Nodes[1]}, f.Nodes[0].Upstreams())
+	src = strings.Replace(src, "address: b.example.org", "address: b.example.org\n    engine: xray", 1)
+	src = strings.Replace(src, "public_key: b", "public_key: b, transports: { xhttp: { path: /p } }", 1)
+	_, err = grouped(t, src)
+	require.ErrorContains(t, err, "nodes.a.tunnels.b: sing-box cannot dial upstream Reality over xhttp")
 }
 
 func TestIndependentValidationErrors(t *testing.T) {

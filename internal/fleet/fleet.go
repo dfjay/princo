@@ -81,8 +81,8 @@ type Node struct {
 
 	Egress Egress
 	Exits  []Exit
-	// FRP serves tunnels here; FRPClients initiates them to other nodes.
-	FRP, FRPClients []*Tunnel
+	// Direction follows the logical hop, not the underlying TCP connection.
+	Tunnels, IncomingTunnels []*Tunnel
 	// Warp is shared by all exits that use it.
 	Warp *Warp
 	// MonitorVia are the nodes this one sends its monitor's reports
@@ -123,6 +123,9 @@ func (n *Node) Protocols() []string {
 
 // HasTag reports whether the node carries tag.
 func (n *Node) HasTag(tag string) bool { return slices.Contains(n.Tags, tag) }
+
+// SitePort is the loopback HTTPS site behind the multiplexer.
+const SitePort = 8443
 
 // MuxRealityPort and MuxNaivePort are the loopback ports behind the SNI
 // multiplexer on TCP 443.
@@ -401,7 +404,7 @@ func (n *Node) Dial(engine string) (Transport, bool) {
 }
 
 // Upstreams are the nodes n connects to by Reality: its chains' next hops,
-// then those its monitor reports through.
+// monitor hops and authenticated client relays, without duplicates.
 func (n *Node) Upstreams() []*Node {
 	var out []*Node
 	for _, e := range n.Egresses() {
@@ -409,7 +412,17 @@ func (n *Node) Upstreams() []*Node {
 			out = append(out, e.Node)
 		}
 	}
-	return append(out, n.MonitorVia...)
+	for _, up := range n.MonitorVia {
+		if !slices.Contains(out, up) {
+			out = append(out, up)
+		}
+	}
+	for _, t := range n.Tunnels {
+		if len(t.RelayUsers) > 0 && !slices.Contains(out, t.Upstream) {
+			out = append(out, t.Upstream)
+		}
+	}
+	return out
 }
 
 // ServesTogether reports whether engine serves ts on one port: one
@@ -451,7 +464,7 @@ func (f *Fleet) Accounts(n *Node, t Transport) []Account {
 			out = append(out, account)
 		}
 	}
-	for _, link := range n.FRPClients {
+	for _, link := range n.IncomingTunnels {
 		if len(link.RelayUsers) > 0 && by(link.Entry) {
 			out = append(out, link.RelayAccount())
 		}

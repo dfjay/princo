@@ -26,11 +26,12 @@ func (e *Engine) RenderServer(f *fleet.Fleet, name string) ([]byte, error) {
 	if err := checkReality(n); err != nil {
 		return nil, err
 	}
+	relays := engine.RelayRoutes(n)
 	cfg := map[string]any{
 		"version":   map[string]any{"min": minVersion},
 		"log":       renderLog(n.Log),
-		"inbounds":  serverInbounds(f, n),
-		"outbounds": serverOutbounds(f, n),
+		"inbounds":  serverInbounds(f, n, relays),
+		"outbounds": serverOutbounds(f, n, relays),
 	}
 	// Each user of the monitor's proxy leaves through their node, and
 	// nothing else from it anywhere.
@@ -50,23 +51,15 @@ func (e *Engine) RenderServer(f *fleet.Fleet, name string) ([]byte, error) {
 		cfg["dns"] = renderDNS(n.DNS)
 		rules = append(rules, map[string]any{"inboundTag": []any{dnsTag}, "outboundTag": "direct"})
 	}
-	for _, t := range n.FRPClients {
-		if len(t.RelayUsers) == 0 {
+	for _, r := range relays.Rules {
+		if r.Reject {
+			rules = append(rules, map[string]any{"user": r.Users, "outboundTag": "block"})
 			continue
 		}
-		user := []string{t.RelayAccount().Name}
 		rules = append(rules, map[string]any{
-			"user": user, "network": "tcp", "ip": []string{fleet.RelayIP}, "port": strconv.Itoa(t.ProxyPort),
-			"outboundTag": "frp:in:listener",
-		}, map[string]any{"user": user, "outboundTag": "block"})
-	}
-	for _, t := range n.FRP {
-		if len(t.RelayUsers) > 0 {
-			rules = append(rules, map[string]any{
-				"user": t.RelayUsers, "network": "tcp", "ip": []string{fleet.RelayIP}, "port": strconv.Itoa(t.ProxyPort),
-				"outboundTag": "frp:" + t.Upstream.Name,
-			})
-		}
+			"user": r.Users, "network": "tcp", "ip": []string{fleet.RelayIP}, "port": strconv.Itoa(r.Port),
+			"outboundTag": r.Outbound,
+		})
 	}
 	serverRules := engine.ServerRules(n, f.RouteAccounts(n))
 	for _, r := range serverRules {
@@ -103,7 +96,7 @@ func (e *Engine) RenderServer(f *fleet.Fleet, name string) ([]byte, error) {
 // serverInbounds needs n.Reality: fleet.Build refuses xray nodes without.
 // Its first transport takes the port and the Reality handshake; one beside
 // it gets what isn't the first's by fallback, already out of TLS.
-func serverInbounds(f *fleet.Fleet, n *fleet.Node) []any {
+func serverInbounds(f *fleet.Fleet, n *fleet.Node, relays engine.Relays) []any {
 	r := n.Reality
 	var sniffing map[string]any
 	if slices.ContainsFunc(n.Rules, func(r fleet.Rule) bool { return r.Action == fleet.ActionSniff }) {
@@ -112,7 +105,7 @@ func serverInbounds(f *fleet.Fleet, n *fleet.Node) []any {
 			"destOverride": []any{"http", "tls", "quic"},
 			"routeOnly":    true,
 		}
-		if slices.ContainsFunc(n.FRP, hasRelay) || slices.ContainsFunc(n.FRPClients, hasRelay) {
+		if len(relays.Rules) > 0 {
 			sniffing["ipsExcluded"] = []string{fleet.RelayIP}
 		}
 	}
@@ -147,11 +140,10 @@ func serverInbounds(f *fleet.Fleet, n *fleet.Node) []any {
 		"privateKey":  r.PrivateKey,
 		"shortIds":    []any{r.ShortID},
 	}
-	front["listen"], front["port"] = "::", 443
+	front["listen"], front["port"] = "::", n.RealityPort()
 	if n.Mux() {
 		// At 127.0.0.1 and ::1 only: xray binds an inbound to an
 		// interface only through a raw SO_BINDTODEVICE.
-		front["port"] = engine.MuxRealityPort
 		stream["sockopt"] = map[string]any{"customSockopt": []any{map[string]any{
 			"system":  "linux",
 			"network": "tcp",
@@ -187,22 +179,18 @@ func serverInbounds(f *fleet.Fleet, n *fleet.Node) []any {
 	return out
 }
 
-func hasRelay(t *fleet.Tunnel) bool { return len(t.RelayUsers) > 0 }
-
 // serverOutbounds puts the egress first: xray sends what no rule matches
 // to the first outbound. The monitor's outbounds come last.
-func serverOutbounds(f *fleet.Fleet, n *fleet.Node) []any {
+func serverOutbounds(f *fleet.Fleet, n *fleet.Node, relays engine.Relays) []any {
 	out := egressOutbounds(n)
-	for _, t := range n.FRP {
-		if hasRelay(t) {
-			out = append(out, realityOutbound(n, t.Upstream, t.RelayAccount().UUID, "frp:"+t.Upstream.Name))
-		}
+	for _, r := range relays.Hops {
+		out = append(out, realityOutbound(n, r.Upstream, r.UUID, r.Tag))
 	}
-	if slices.ContainsFunc(n.FRPClients, hasRelay) {
+	if relays.Listener {
 		port := strconv.Itoa(n.RealityPort())
 		// Freedom checks the rewritten destination. Only the authenticated
 		// relay account gets this exception for the engine's own listener.
-		out = append(out, map[string]any{"protocol": "freedom", "tag": "frp:in:listener", "settings": map[string]any{
+		out = append(out, map[string]any{"protocol": "freedom", "tag": engine.RelayListener, "settings": map[string]any{
 			"redirect":   "127.0.0.1:" + port,
 			"finalRules": []any{map[string]any{"action": "allow", "network": "tcp", "ip": []string{"127.0.0.1/32"}, "port": port}},
 		}})

@@ -37,7 +37,7 @@ func Secrets(cfg *config.Config) []SecretUse {
 	b.users()
 	b.certificates()
 	b.monitor()
-	b.frp()
+	b.tunnels()
 	return b.uses
 }
 

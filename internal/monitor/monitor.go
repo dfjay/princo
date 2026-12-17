@@ -380,8 +380,12 @@ func (m *Monitor) presented(ctx context.Context, s Served) (*x509.Certificate, e
 // on the way refuses the connection, a name blocked there the handshake.
 func (m *Monitor) checkReach(ctx context.Context, t Target) result {
 	r := result{id: checkReach + t.Node}
-	if t.Tunnel {
+	if t.TunnelUnit != "" {
 		r.id = checkTunnel + t.Node
+		if err := m.Active(ctx, t.TunnelUnit); err != nil {
+			r.detail = t.TunnelUnit + " isn't running"
+			return r
+		}
 	}
 	addr := net.JoinHostPort(t.Address, strconv.Itoa(t.Port))
 	dialCtx, cancel := context.WithTimeout(ctx, stepTimeout)
@@ -441,9 +445,9 @@ func describe(id string, c *checkState) string {
 	case strings.HasPrefix(id, checkServed):
 		return "🟢 Certificate served as " + name + " is the one on disk again" + after
 	case strings.HasPrefix(id, checkTunnel) && c.Down:
-		return "🔴 FRP tunnel to " + name + " is down: " + c.Detail
+		return "🔴 FRP service/TLS check for " + name + " failed: " + c.Detail
 	case strings.HasPrefix(id, checkTunnel):
-		return "🟢 FRP tunnel to " + name + " works again" + after
+		return "🟢 FRP service/TLS check for " + name + " passes again" + after
 	case c.Down:
 		return "🔴 Can't reach node " + name + ": " + c.Detail
 	default:

@@ -29,7 +29,7 @@ users: { u: {} }
 	require.NoError(t, err)
 	a, _ := f.Node("a")
 	b, _ := f.Node("b")
-	require.Same(t, a.TunnelTo(b), b.FRPClients[0])
+	require.Same(t, a.TunnelTo(b), b.IncomingTunnels[0])
 	require.Nil(t, b.TunnelTo(a))
 	require.Equal(t, []string{"u"}, a.TunnelTo(b).RelayUsers)
 	addr, port := a.HopAddress(b)
@@ -59,7 +59,7 @@ users: { u: { nodes: [a] } }
 `))
 	require.NoError(t, err)
 	_, err = Build(cfg, secrets.AllPlaceholders{})
-	for _, part := range []string{"tunnels.missing: unknown node", "tunnels.a: cannot tunnel to itself", "got 8444", "port 7000 already used", "got 70000", "got 443", "tunnels.e: upstream needs reality", "tunnels.missing.listen_port", "tunnels.a.listen_port", "tunnels.e.listen_port"} {
+	for _, part := range []string{"tunnels.missing: unknown node", "tunnels.a: cannot tunnel to itself", "port 8444 already used", "port 7000 already used", "got 70000", "got 443", "tunnels.e: upstream needs reality", "tunnels.missing.listen_port", "tunnels.a.listen_port", "tunnels.e.listen_port"} {
 		require.ErrorContains(t, err, part)
 	}
 }

@@ -420,12 +420,7 @@ in
         users.groups.${sharedGroup} = lib.mkIf anyShared { };
 
         networking.firewall = {
-          # Control ports require an explicit source ACL, not a public rule.
-          allowedTCPPorts =
-            lib.subtractLists (map (s: s.listen_port) (
-              lib.filter (s: s.binary == "frps") (plan.frp or [ ])
-            )) plan.tcp_ports
-            ++ lib.optional (bySource "http" != [ ]) 80;
+          allowedTCPPorts = plan.tcp_ports ++ lib.optional (bySource "http" != [ ]) 80;
           allowedUDPPorts = plan.udp_ports;
         };
 
