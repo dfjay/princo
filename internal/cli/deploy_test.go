@@ -21,7 +21,7 @@ func fakeSSH(t *testing.T) (dir string) {
 	t.Helper()
 	dir = t.TempDir()
 	script := `#!/bin/sh
-echo "$*" >>` + dir + `/calls
+echo "$*" >>"${0%/*}/calls"
 for a; do last=$a; done
 case "$last" in
 *"sh -s") script=$(cat) ;;
@@ -30,7 +30,7 @@ esac
 case "$script" in
 *"dpkg --print-architecture"*) printf 'arch amd64\nprinco 0.1.1\n' ;;
 *"princo host apply"*)
-	cat >` + dir + `/stdin
+	cat >"${0%/*}/stdin"
 	echo '+ /etc/systemd/system/princo.service'
 	;;
 esac
