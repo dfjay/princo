@@ -22,8 +22,7 @@ import (
 // directories it leaves empty, up to StateDir.
 const StateDir = "/var/lib/princo"
 
-// StateFile lists the files of the last apply, to remove those the next
-// one lacks.
+// StateFile records ownership, including creations during an unfinished apply.
 const StateFile = StateDir + "/applied.json"
 
 const systemdDir = "/etc/systemd/system/"
@@ -88,7 +87,8 @@ type state struct {
 	Node  string   `json:"node"`
 	Files []string `json:"files"`
 	// Only units installed and enabled by this bundle, not e.g. nginx.
-	Units []Unit `json:"units,omitempty"`
+	Units   []Unit `json:"units,omitempty"`
+	Pending bool   `json:"pending,omitzero"`
 }
 
 // entry is a regular file's content and attributes, or its absence.
@@ -116,6 +116,7 @@ type dirChange struct {
 }
 
 type prepared struct {
+	prior   state
 	changes []Change
 	retire  []Unit
 	files   []fileChange
@@ -153,8 +154,19 @@ func (h *Host) Apply(ctx context.Context, b *Bundle) ([]Change, error) {
 			return nil, errors.Join(err, h.undo(nil, p.dirs, nil))
 		}
 	}
-	// Free ports before replacements start. Keep the state commit in the
-	// same transaction: a failed save must not leave a stale inventory.
+	// Record ownership before writing files or activating services. A killed
+	// process cannot run undo, so the next full apply must reconcile both sets.
+	var next state
+	if !b.Partial {
+		next = b.inventory()
+	}
+	journal := !b.Partial && len(p.files) > 0
+	if journal {
+		if err := h.saveState(p.pending(next)); err != nil {
+			return nil, errors.Join(err, h.undo(nil, p.dirs, nil))
+		}
+	}
+	// Free ports before replacements start.
 	rollback := context.WithoutCancel(ctx)
 	var retired []retiredService
 	created := map[string]bool{}
@@ -166,15 +178,19 @@ func (h *Host) Apply(ctx context.Context, b *Bundle) ([]Change, error) {
 		} else if err != nil {
 			err = errors.Join(fmt.Errorf("putting the old files back: %w", err), h.daemonReload(rollback, changed))
 		}
-		return errors.Join(err, h.restoreServices(rollback, retired, failed))
+		err = errors.Join(err, h.restoreServices(rollback, retired, failed))
+		if err == nil && journal {
+			err = h.saveState(p.prior)
+		}
+		return err
 	}
 	for _, u := range p.retire {
 		status, err := h.status(ctx, u.Name)
 		if err != nil {
 			return nil, errors.Join(err, undo(nil, nil))
 		}
-		retired = append(retired, retiredService{u, status})
-		if err := h.disable(ctx, u, status.runtime); err != nil {
+		retired = append(retired, retiredService{Unit: u, serviceStatus: status})
+		if err := h.disable(ctx, u, &retired[len(retired)-1]); err != nil {
 			return nil, errors.Join(err, undo(nil, nil))
 		}
 	}
@@ -188,14 +204,22 @@ func (h *Host) Apply(ctx context.Context, b *Bundle) ([]Change, error) {
 			created[fc.path] = true
 		}
 	}
+	if p.prior.Pending && !b.Partial {
+		// Equal bytes do not imply the running process loaded them.
+		for _, u := range b.Units {
+			for _, f := range u.Files {
+				changed[f] = true
+			}
+		}
+	}
 	err = h.activate(ctx, b.Units, changed)
 	if err == nil && !b.Partial {
-		err = h.saveState(b)
+		err = h.saveState(next)
 	}
 	if err != nil {
 		for _, u := range b.Units {
 			if created[systemdDir+u.Name] {
-				err = errors.Join(err, h.disable(rollback, u, false))
+				err = errors.Join(err, h.disable(rollback, u, nil))
 			}
 		}
 		if rerr := undo(p.files, changed); rerr != nil {
@@ -218,7 +242,7 @@ func (h *Host) prepare(b *Bundle) (*prepared, error) {
 		return nil, OtherNodeError(st.Node, b.Node)
 	}
 
-	p := &prepared{}
+	p := &prepared{prior: st}
 	for _, d := range b.Dirs {
 		gid, err := h.GroupID(d.Group)
 		if err != nil {
@@ -285,6 +309,12 @@ func (h *Host) prepare(b *Bundle) (*prepared, error) {
 			return nil, err
 		}
 		if old.exists {
+			// A files-only inventory doesn't tell us which jobs to stop.
+			// Refuse to orphan a timer; recording a retained one is safe.
+			if name, ok := strings.CutPrefix(f, systemdDir); ok && strings.HasSuffix(name, ".timer") &&
+				!slices.ContainsFunc(st.Units, func(u Unit) bool { return u.Name == name }) {
+				return nil, fmt.Errorf("cannot remove %s without unit inventory: deploy once with this timer still configured before removing it", name)
+			}
 			p.changes = append(p.changes, Change{Remove, f})
 			p.files = append(p.files, fileChange{f, old, entry{}})
 		}
@@ -532,7 +562,7 @@ func (h *Host) loadState() (state, error) {
 	return st, nil
 }
 
-func (h *Host) saveState(b *Bundle) error {
+func (b *Bundle) inventory() state {
 	st := state{Node: b.Node, Files: make([]string, len(b.Files))}
 	for i, f := range b.Files {
 		st.Files[i] = f.Path
@@ -541,6 +571,36 @@ func (h *Host) saveState(b *Bundle) error {
 		if slices.Contains(u.Files, systemdDir+u.Name) {
 			st.Units = append(st.Units, Unit{Name: u.Name, Files: u.Files})
 		}
+	}
+	return st
+}
+
+// pending retains prior ownership and claims only paths this apply creates.
+// Do not claim an unrelated existing file before successfully adopting it.
+func (p *prepared) pending(next state) state {
+	st := p.prior
+	st.Node, st.Pending = next.Node, true
+	owned := make(map[string]bool, len(st.Files))
+	for _, f := range st.Files {
+		owned[f] = true
+	}
+	for _, fc := range p.files {
+		if !fc.old.exists && !owned[fc.path] {
+			st.Files = append(st.Files, fc.path)
+			owned[fc.path] = true
+		}
+	}
+	for _, u := range next.Units {
+		if owned[systemdDir+u.Name] && !slices.ContainsFunc(st.Units, func(old Unit) bool { return old.Name == u.Name }) {
+			st.Units = append(st.Units, u)
+		}
+	}
+	return st
+}
+
+func (h *Host) saveState(st state) error {
+	if st.Node == "" {
+		return h.remove(StateFile)
 	}
 	data, err := json.Marshal(st)
 	if err != nil {

@@ -371,17 +371,90 @@ func hostWithTunnel(t *testing.T) *fakeHost {
 	return h
 }
 
+func TestInterruptedApplyRetainsOwnership(t *testing.T) {
+	for _, keep := range []bool{false, true} {
+		h := newFakeHost(t)
+		base := node("old", "")
+		_, err := h.Apply(t.Context(), base)
+		require.NoError(t, err)
+		b := node("old", "")
+		files := []string{systemdDir + "tunnel.service", StateDir + "/files/tunnel.json"}
+		for _, p := range files {
+			b.Files = append(b.Files, File{Path: p, Mode: 0o600, Data: []byte("synthetic")})
+		}
+		b.Units = append(b.Units, Unit{Name: "tunnel.service", Files: files})
+		run := h.Run
+		h.Run = func(ctx context.Context, name string, args ...string) error {
+			err := run(ctx, name, args...)
+			if strings.Join(args, " ") == "is-active --quiet tunnel.service" {
+				panic("interrupted")
+			}
+			return err
+		}
+		require.PanicsWithValue(t, "interrupted", func() { _, _ = h.Apply(t.Context(), b) })
+		h.Run = run
+		require.Contains(t, h.calls, "systemctl restart tunnel.service")
+		st, err := h.loadState()
+		require.NoError(t, err)
+		require.True(t, st.Pending)
+		h.calls = nil
+		// A failed retry must not forget the original interrupted apply.
+		h.fail["systemctl restart princo.service"] = 1
+		_, err = h.Apply(t.Context(), node("retry", ""))
+		require.ErrorContains(t, err, "the old files are back")
+		retry, err := h.loadState()
+		require.NoError(t, err)
+		require.Equal(t, st, retry)
+		h.calls = nil
+		if keep {
+			base = b
+		}
+		_, err = h.Apply(t.Context(), base)
+		require.NoError(t, err)
+		if keep {
+			require.Contains(t, h.calls, "systemctl restart tunnel.service")
+		} else {
+			require.Contains(t, h.calls, "systemctl disable --now --quiet tunnel.service")
+		}
+		for _, p := range files {
+			require.Equal(t, keep, h.exists(p))
+		}
+		st, err = h.loadState()
+		require.NoError(t, err)
+		require.Equal(t, base.inventory(), st)
+	}
+}
+
 func TestRetireSaveFailureAndStaleState(t *testing.T) {
 	h := hostWithTunnel(t)
 	b := node("new", "")
 	const file = systemdDir + "tunnel.service"
 	tmp := filepath.Join(h.dir, StateDir, ".applied.json.princo-new")
+	// Fail before any service is stopped if ownership can't be recorded.
 	require.NoError(t, os.Mkdir(tmp, 0o700))
 	_, err := h.Apply(t.Context(), b)
+	require.Error(t, err)
+	require.Empty(t, h.calls)
+	require.NoError(t, os.Remove(tmp))
+	// Fail the final commit, then let rollback restore the prior inventory.
+	run := h.Run
+	h.Run = func(ctx context.Context, name string, args ...string) error {
+		switch strings.Join(args, " ") {
+		case "is-active --quiet princo.service":
+			require.NoError(t, os.Mkdir(tmp, 0o700))
+		case "start tunnel.service":
+			require.NoError(t, os.Remove(tmp))
+		}
+		return run(ctx, name, args...)
+	}
+	_, err = h.Apply(t.Context(), b)
+	h.Run = run
 	require.ErrorContains(t, err, "the old files are back")
 	require.True(t, h.exists(file))
 	require.Contains(t, h.calls, "systemctl start tunnel.service")
-	require.NoError(t, os.Remove(tmp))
+	st, err := h.loadState()
+	require.NoError(t, err)
+	require.False(t, st.Pending)
 	_, err = h.Apply(t.Context(), b)
 	require.NoError(t, err)
 	require.False(t, h.exists(file))
@@ -401,14 +474,19 @@ func TestRetireSaveFailureAndStaleState(t *testing.T) {
 	require.True(t, h.exists(file))
 }
 
-func TestRetireTimer(t *testing.T) {
-	h := newFakeHost(t)
+func timerBundle() *Bundle {
 	b := node("old", "")
 	files := []string{systemdDir + "job.timer", systemdDir + "job.service"}
 	for _, file := range files {
 		b.Files = append(b.Files, File{Path: file, Mode: 0o644, Data: []byte("old")})
 	}
 	b.Units = append(b.Units, Unit{Name: "job.timer", Files: files})
+	return b
+}
+
+func TestRetireTimer(t *testing.T) {
+	h := newFakeHost(t)
+	b := timerBundle()
 	_, err := h.Apply(t.Context(), b)
 	require.NoError(t, err)
 	h.calls = nil
@@ -422,12 +500,50 @@ func TestRetireTimer(t *testing.T) {
 		"systemctl disable --now --quiet --runtime job.timer",
 		"systemctl stop --quiet job.service",
 		"systemctl enable --quiet --runtime job.timer",
+		"systemctl start --no-block job.service",
 		"systemctl start job.timer",
 	}, h.calls)
 	_, err = h.Apply(t.Context(), node("new", ""))
 	require.NoError(t, err)
-	for _, file := range files {
+	for _, file := range b.Units[len(b.Units)-1].Files {
 		require.False(t, h.exists(file))
+	}
+}
+
+func TestUntrackedTimerRequiresStagedRemoval(t *testing.T) {
+	h := newFakeHost(t)
+	b := timerBundle()
+	_, err := h.Apply(t.Context(), b)
+	require.NoError(t, err)
+	st := b.inventory()
+	st.Units = nil
+	require.NoError(t, h.saveState(st))
+	h.calls = nil
+	_, err = h.Apply(t.Context(), node("new", ""))
+	require.ErrorContains(t, err, "deploy once with this timer still configured")
+	require.Empty(t, h.calls)
+	require.True(t, h.exists(systemdDir+"job.timer"))
+	_, err = h.Apply(t.Context(), b)
+	require.NoError(t, err)
+	_, err = h.Apply(t.Context(), node("new", ""))
+	require.NoError(t, err)
+	require.Contains(t, h.calls, "systemctl disable --now --quiet job.timer")
+}
+
+func TestRollbackOnlyRequeuesInterruptedJobs(t *testing.T) {
+	for _, active := range []bool{false, true} {
+		h := newFakeHost(t)
+		_, err := h.Apply(t.Context(), timerBundle())
+		require.NoError(t, err)
+		h.calls = nil
+		h.status = func(_ context.Context, name string) (serviceStatus, error) {
+			return serviceStatus{active: name == "job.service" && active}, nil
+		}
+		h.fail["systemctl restart princo.service"] = 1
+		_, err = h.Apply(t.Context(), node("new", ""))
+		require.ErrorContains(t, err, "the old files are back")
+		require.Equal(t, active, slices.Contains(h.calls, "systemctl start --no-block job.service"))
+		require.NotContains(t, h.calls, "systemctl start job.timer")
 	}
 }
 
