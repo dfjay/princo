@@ -85,12 +85,8 @@ func (s FRPService) render(files map[string][]byte, t *fleet.Tunnel) error {
 		cfg["transport"] = map[string]any{"tls": map[string]any{
 			"enable": true, "trustedCaFile": s.Name + ".crt", "serverName": frpServerName,
 		}}
-		local := 443
-		if t.Upstream.Mux() {
-			local = fleet.MuxRealityPort
-		}
 		cfg["proxies"] = []any{map[string]any{
-			"name": "reality", "type": "tcp", "localIP": "127.0.0.1", "localPort": local, "remotePort": t.ProxyPort,
+			"name": "reality", "type": "tcp", "localIP": "127.0.0.1", "localPort": t.Upstream.RealityPort(), "remotePort": t.ProxyPort,
 		}}
 	}
 	data, err := json.Marshal(cfg, json.Deterministic(true), jsontext.WithIndent("  "))

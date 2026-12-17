@@ -17,20 +17,11 @@ settings together and reports the validation problems it finds in one pass.
 
 ## Upgrading an existing v1 file
 
-Old v1 spellings still work, including in overlays. To see the current
-form, run the following **once per file**. Use a new destination next to
-the original so relative secret paths still work. Do not redirect onto
-the input file.
-
-```bash
-umask 077
-princo -c princo.yaml migrate > princo.new.yaml
-princo -c princo.new.yaml plan --node nl
-```
-
-Review the output before switching. Migration expands YAML aliases and may
-change formatting. It does not open the secret store, but the file may
-contain inline credentials. Secret paths and chain login IDs stay the same.
+Keep `princo: v1`. Both spellings below work in the same fleet and in
+overlays. Update one file at a time and check it with `princo plan --node nl`.
+There is no conversion step. Secret paths and chain login IDs stay the same.
+An empty legacy `egress` inherits the default; omit `exits.default` to do
+the same with the current syntax.
 
 | Earlier v1 | Current v1 |
 | --- | --- |
@@ -367,7 +358,8 @@ But `frpc` on `nl` connects to `frps` on `ru`, not vice versa. On `ru`:
 
 - `type` is required. Currently only `frp` is supported.
 - `listen_port` is the TCP port `nl` connects to at `ru.address`. Allow it
-  from the upstream in your provider's firewall.
+  **only from the upstream** in your host and provider firewalls. Neither
+  SSH deploy nor the NixOS module opens this port for you.
 - `local_port` is the forwarded TCP port on **127.0.0.1 only**. Never
   open it in a firewall. Omit it for a stable port in 10000–29999 derived
   from the two node names. Adding links won't renumber existing ones.
@@ -395,9 +387,11 @@ from the original FRP implementation, which also required group membership.
 
 Refresh relayed profiles after adding a tunnel or changing its local port.
 They send a reserved destination (`192.0.2.1:local_port`) inside the entry
-connection. Before ordinary destination rules, the entry forwards only
-that socket for eligible users. The exit authenticates the inner connection.
-Straight connections and old profiles keep the exit's public address.
+connection. The entry uses an authenticated outer Reality hop, never a
+raw forward to the local port. A link-specific account can reach only
+the exit's own Reality listener, which authenticates the inner connection.
+Redeploy both nodes if eligibility changes. Straight connections and old
+profiles keep the exit's public address.
 
 Each link gets its own service pair and secret. The upstream checks the
 entry's pinned TLS certificate; the entry accepts a token and permits only
@@ -647,6 +641,9 @@ A selector filters nodes, not their order. A user's `nodes` list still
 determines profile order and permissions; it takes literal names only.
 Leave it out to allow every node. Bare scalar tags are still accepted:
 `nodes: nl` means the tag `nl`, whereas `nodes: [nl]` means the node.
+For compatibility an existing literal tag named `tag:europe` takes precedence
+over the shorthand for `europe` (also when negated). Avoid naming a tag
+with the `tag:` prefix.
 
 ### `client.groups.<name>`
 

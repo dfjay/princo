@@ -451,6 +451,11 @@ func (f *Fleet) Accounts(n *Node, t Transport) []Account {
 			out = append(out, account)
 		}
 	}
+	for _, link := range n.FRPClients {
+		if len(link.RelayUsers) > 0 && by(link.Entry) {
+			out = append(out, link.RelayAccount())
+		}
+	}
 	for _, m := range f.MonitorsInto(n) {
 		if by(m) {
 			out = append(out, Account{Name: MonitorAccount(m), UUID: m.MonitorUUID})

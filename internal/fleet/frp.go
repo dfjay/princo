@@ -4,6 +4,8 @@ import (
 	"hash/fnv"
 	"net/netip"
 	"slices"
+
+	"github.com/dfjay/princo/internal/secrets"
 )
 
 // Tunnel carries the existing Reality connection to Upstream. The transport
@@ -13,6 +15,24 @@ type Tunnel struct {
 	BindPort, ProxyPort int
 	Token               string
 	RelayUsers          []string
+}
+
+// RelayAccount authenticates the outer hop before either engine writes a
+// client's inner stream to a tunnel. Its only destination is the upstream's
+// own Reality listener, never an arbitrary address supplied by the client.
+func (t *Tunnel) RelayAccount() Account {
+	id := t.Token
+	if len(secrets.Placeholders([]byte(id))) == 0 {
+		id = derivedUUID(id, "princo/frp/relay/"+t.Entry.Name+"/"+t.Upstream.Name)
+	}
+	return Account{Name: "frp:" + t.Entry.Name, UUID: id}
+}
+
+func (n *Node) RealityPort() int {
+	if n.Mux() {
+		return MuxRealityPort
+	}
+	return 443
 }
 
 // RelayIP is a TEST-NET-1 destination inside a client detour only. The
@@ -58,20 +78,9 @@ func (b *builder) frp() {
 		for _, name := range slices.Sorted(slices.Values(cfg.Tunnels.Keys())) {
 			c, _ := cfg.Tunnels.Get(name)
 			where := "nodes." + n.Name + ".tunnels." + name
-			up, ok := b.f.Node(name)
-			switch {
-			case !ok:
-				b.errorf("%s: unknown node", where)
-				continue
-			case up == n:
-				b.errorf("%s: cannot tunnel to itself", where)
-				continue
-			case up.Reality == nil:
-				b.errorf("%s: upstream needs reality", where)
-				continue
-			case c.Type != "frp":
+			before := len(b.errs)
+			if c.Type != "frp" {
 				b.errorf("%s.type: want frp, got %q", where, c.Type)
-				continue
 			}
 			local := tunnelPort(n.Name, name)
 			if c.LocalPort != nil {
@@ -87,6 +96,18 @@ func (b *builder) frp() {
 			}
 			check("listen_port", c.ListenPort)
 			check("local_port", local)
+			up, ok := b.f.Node(name)
+			switch {
+			case !ok:
+				b.errorf("%s: unknown node", where)
+			case up == n:
+				b.errorf("%s: cannot tunnel to itself", where)
+			case up.Reality == nil:
+				b.errorf("%s: upstream needs reality", where)
+			}
+			if len(b.errs) != before {
+				continue
+			}
 			token := b.filled(where, nil, "nodes/"+n.Name+"/frp/"+name, SecretPassword)
 			t := &Tunnel{Entry: n, Upstream: up, BindPort: c.ListenPort, ProxyPort: local, Token: token}
 			n.FRP = append(n.FRP, t)

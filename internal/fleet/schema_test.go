@@ -90,6 +90,48 @@ monitor:
 	require.True(t, g[2].Members.Matches(b))
 }
 
+func TestLegacySelectorsAndEgress(t *testing.T) {
+	src := `princo: v1
+defaults: { egress: b }
+nodes:
+  a: { address: a.example.org, tags: ["tag:europe"], reality: &r { server_name: www.example.org, short_id: abcd, public_key: p }, egress: "" }
+  b: { address: b.example.org, tags: [europe], reality: *r, egress: direct }
+users: { u: {} }
+client:
+  groups:
+    proxy: { nodes: tag:europe, relay: "!tag:europe" }
+monitor:
+  notify:
+    ops: { type: webhook, via: tag:europe }
+  reach:
+    - { from: tag:europe, to: "!tag:europe" }
+`
+	f, err := grouped(t, src)
+	require.NoError(t, err)
+	a, _ := f.Node("a")
+	b, _ := f.Node("b")
+	require.Same(t, b, a.Egress.Node)
+	g := f.Client.Groups[0]
+	require.True(t, g.Members.Matches(a))
+	require.False(t, g.Members.Matches(b))
+	require.True(t, g.Relay.Matches(b))
+	require.Equal(t, []*Node{b}, f.Reaches(a))
+	require.Equal(t, []*Node{a}, b.MonitorVia)
+	f, err = grouped(t, strings.Replace(src, "egress: b", `egress: ""`, 1))
+	require.NoError(t, err)
+	require.Equal(t, EgressDirect, f.Nodes[0].Egress.Kind)
+	_, err = grouped(t, strings.Replace(groupedFleet, "default: b", `default: ""`, 1))
+	require.ErrorContains(t, err, "defaults.exits.default")
+}
+
+func TestIndependentValidationErrors(t *testing.T) {
+	src := strings.Replace(groupedFleet, "type: frp, listen_port: 7001", "type: unknown, listen_port: 443, local_port: 8444", 1)
+	_, err := grouped(t, src+"client: { groups: { proxy: { nodes: [no-a, no-b, b, b] } } }")
+	for _, part := range []string{"unknown node \"no-a\"", "unknown node \"no-b\"", "duplicate node \"b\"", "tunnels.b.type", "tunnels.b.listen_port", "tunnels.b.local_port"} {
+		require.ErrorContains(t, err, part)
+	}
+}
+
 func TestGroupedValidation(t *testing.T) {
 	for _, tc := range []struct{ old, replace, want string }{
 		{"listen_port: 7001", "listen_port: 7001, local_port: 0", "local_port"},

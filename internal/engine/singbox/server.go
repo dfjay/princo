@@ -57,13 +57,23 @@ func (e *Engine) RenderServer(f *fleet.Fleet, name string) ([]byte, error) {
 	// The monitor's reports come first, their domains unresolved: this
 	// node's DNS may lie about a channel it can't reach.
 	rules := monitorRoutes(n)
-	// Match the reserved relay destination before DNS and the private-IP
-	// guard. Only this one fixed socket is reachable, not arbitrary loopback.
+	// The entry authenticates the Reality peer, not the owner of a
+	// temporarily vacant FRP port. Only the peer can unwrap relay data.
+	for _, t := range n.FRPClients {
+		if len(t.RelayUsers) == 0 {
+			continue
+		}
+		user := t.RelayAccount().Name
+		rules = append(rules, map[string]any{
+			"auth_user": user, "network": "tcp", "ip_cidr": fleet.RelayIP + "/32", "port": t.ProxyPort,
+			"action": "route", "outbound": "direct", "override_address": "127.0.0.1", "override_port": n.RealityPort(),
+		}, map[string]any{"auth_user": user, "action": "reject"})
+	}
 	for _, t := range n.FRP {
 		if len(t.RelayUsers) > 0 {
 			rules = append(rules, map[string]any{
 				"auth_user": t.RelayUsers, "network": "tcp", "ip_cidr": fleet.RelayIP + "/32", "port": t.ProxyPort,
-				"action": "route", "outbound": "direct", "override_address": "127.0.0.1", "override_port": t.ProxyPort,
+				"action": "route", "outbound": "frp:" + t.Upstream.Name,
 			})
 		}
 	}
@@ -252,6 +262,11 @@ func serverOutbounds(f *fleet.Fleet, n *fleet.Node) []any {
 			out = append(out, hop(e.Node, e.Chain.UUID, engine.EgressTag(n, e)))
 		case fleet.EgressProxy:
 			out = append(out, proxyOutbound(e.Proxy, engine.EgressTag(n, e)))
+		}
+	}
+	for _, t := range n.FRP {
+		if len(t.RelayUsers) > 0 {
+			out = append(out, hop(t.Upstream, t.RelayAccount().UUID, "frp:"+t.Upstream.Name))
 		}
 	}
 	for _, up := range n.MonitorVia {

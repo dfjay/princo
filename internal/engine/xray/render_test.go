@@ -59,12 +59,29 @@ func TestFRP(t *testing.T) {
 	hop := obs[0].(map[string]any)["settings"].(map[string]any)
 	require.Equal(t, "127.0.0.1", hop["address"])
 	require.Equal(t, 17001.0, hop["port"])
-	require.Contains(t, obs, map[string]any{
-		"protocol": "freedom", "tag": "frp:us",
+	us, _ := f.Node("us")
+	var relay map[string]any
+	for _, ob := range obs {
+		o := ob.(map[string]any)
+		if o["tag"] == "frp:us" {
+			relay = o
+		}
+	}
+	require.Equal(t, "vless", relay["protocol"])
+	require.Equal(t, us.FRPClients[0].RelayAccount().UUID, relay["settings"].(map[string]any)["id"])
+	require.Equal(t, "reality", relay["streamSettings"].(map[string]any)["security"])
+	xrayCheck(t, data)
+	us.Engine = fleet.Xray
+	data, err = New().RenderServer(f, "us")
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(data, &cfg))
+	require.Contains(t, cfg["routing"].(map[string]any)["rules"], map[string]any{"user": []any{"frp:relay"}, "outboundTag": "block"})
+	require.Contains(t, cfg["outbounds"], map[string]any{
+		"protocol": "freedom", "tag": "frp:in:listener",
 		"settings": map[string]any{
-			"redirect": "127.0.0.1:17002",
+			"redirect": "127.0.0.1:443",
 			"finalRules": []any{map[string]any{
-				"action": "allow", "network": "tcp", "ip": []any{"127.0.0.1/32"}, "port": "17002",
+				"action": "allow", "network": "tcp", "ip": []any{"127.0.0.1/32"}, "port": "443",
 			}},
 		},
 	})

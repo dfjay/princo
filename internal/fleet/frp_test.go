@@ -57,7 +57,7 @@ users: { u: { nodes: [a] } }
 `))
 	require.NoError(t, err)
 	_, err = Build(cfg, secrets.AllPlaceholders{})
-	for _, part := range []string{"tunnels.missing: unknown node", "tunnels.a: cannot tunnel to itself", "got 8444", "port 7000 already used", "got 70000", "got 443", "tunnels.e: upstream needs reality", "no chain"} {
+	for _, part := range []string{"tunnels.missing: unknown node", "tunnels.a: cannot tunnel to itself", "got 8444", "port 7000 already used", "got 70000", "got 443", "tunnels.e: upstream needs reality", "tunnels.missing.listen_port", "tunnels.a.listen_port", "tunnels.e.listen_port"} {
 		require.ErrorContains(t, err, part)
 	}
 }
