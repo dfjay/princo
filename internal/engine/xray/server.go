@@ -50,6 +50,14 @@ func (e *Engine) RenderServer(f *fleet.Fleet, name string) ([]byte, error) {
 		cfg["dns"] = renderDNS(n.DNS)
 		rules = append(rules, map[string]any{"inboundTag": []any{dnsTag}, "outboundTag": "direct"})
 	}
+	for _, t := range n.FRP {
+		if len(t.RelayUsers) > 0 {
+			rules = append(rules, map[string]any{
+				"user": t.RelayUsers, "network": "tcp", "ip": []string{fleet.RelayIP}, "port": strconv.Itoa(t.ProxyPort),
+				"outboundTag": "frp:" + t.Upstream.Name,
+			})
+		}
+	}
 	serverRules := engine.ServerRules(n, f.RouteAccounts(n))
 	for _, r := range serverRules {
 		tag := "direct"
@@ -93,6 +101,9 @@ func serverInbounds(f *fleet.Fleet, n *fleet.Node) []any {
 			"enabled":      true,
 			"destOverride": []any{"http", "tls", "quic"},
 			"routeOnly":    true,
+		}
+		if slices.ContainsFunc(n.FRP, func(t *fleet.Tunnel) bool { return len(t.RelayUsers) > 0 }) {
+			sniffing["ipsExcluded"] = []string{fleet.RelayIP}
 		}
 	}
 	inbound := func(tag string, t fleet.Transport) map[string]any {
@@ -170,8 +181,23 @@ func serverInbounds(f *fleet.Fleet, n *fleet.Node) []any {
 // to the first outbound. The monitor's outbounds come last.
 func serverOutbounds(f *fleet.Fleet, n *fleet.Node) []any {
 	out := egressOutbounds(n)
+	for _, t := range n.FRP {
+		if len(t.RelayUsers) > 0 {
+			out = append(out, map[string]any{
+				"protocol": "freedom", "tag": "frp:" + t.Upstream.Name,
+				// Freedom checks the rewritten destination and otherwise
+				// blocks all loopback traffic from VLESS inbounds.
+				"settings": map[string]any{
+					"redirect": "127.0.0.1:" + strconv.Itoa(t.ProxyPort),
+					"finalRules": []any{map[string]any{
+						"action": "allow", "network": "tcp", "ip": []string{"127.0.0.1/32"}, "port": strconv.Itoa(t.ProxyPort),
+					}},
+				},
+			})
+		}
+	}
 	for _, up := range n.MonitorVia {
-		out = append(out, realityOutbound(up, n.MonitorUUID, engine.MonitorTag(up)))
+		out = append(out, realityOutbound(n, up, n.MonitorUUID, engine.MonitorTag(up)))
 	}
 	return out
 }
@@ -198,7 +224,7 @@ func egressOutbounds(n *fleet.Node) []any {
 			}
 			out = append(out, warp)
 		case fleet.EgressNode:
-			out = append(out, realityOutbound(e.Node, e.Chain.UUID, engine.EgressTag(n, e)))
+			out = append(out, realityOutbound(n, e.Node, e.Chain.UUID, engine.EgressTag(n, e)))
 		case fleet.EgressProxy:
 			out = append(out, proxyOutbound(e.Proxy, engine.EgressTag(n, e)))
 		}
@@ -282,12 +308,13 @@ func checkReality(n *fleet.Node) error {
 
 // realityOutbound connects n to up's VLESS-Reality inbound as uuid, by the
 // transport of up's that xray takes: fleet.Build checked there is one.
-func realityOutbound(up *fleet.Node, uuid, tag string) map[string]any {
+func realityOutbound(n, up *fleet.Node, uuid, tag string) map[string]any {
+	address, port := n.HopAddress(up)
 	r := up.Reality
 	t, _ := up.Dial(engineName)
 	settings := map[string]any{
-		"address":    up.Address,
-		"port":       443,
+		"address":    address,
+		"port":       port,
 		"id":         uuid,
 		"encryption": "none",
 	}

@@ -98,7 +98,7 @@ users:
 	_, stderr, err := runIn(t, dir, "secret", "gen")
 	require.NoError(t, err)
 	require.Contains(t, stderr, "nodes/fr/warp/private_key: missing; it comes from outside princo")
-	require.Contains(t, stderr, "nodes.fr.reality.public_key: add it to princo.yaml: ")
+	require.Contains(t, stderr, "nodes.fr.protocols.reality.public_key: add it to princo.yaml: ")
 	require.Regexp(t, `^[0-9a-f-]{36}$`, secretGet(t, dir, "users/alice"))
 	require.NotEmpty(t, secretGet(t, dir, "nodes/fr/reality"))
 

@@ -40,8 +40,8 @@ type Deployer struct {
 // has none.
 type facts struct {
 	arch, princo, node string
-	// engine and lego tell that the host has their releases.
-	engine, lego bool
+	// Whether the host has the pinned releases.
+	engine, lego, frp bool
 	// monitor tells that its princo has host monitor.
 	monitor bool
 	// openssl tells that it could read the certificates' domains.
@@ -77,8 +77,13 @@ func (d *Deployer) Deploy(ctx context.Context, p *host.Plan, files, ruleSets map
 			return err
 		}
 	}
-	if err := d.installEngine(ctx, f, e); err != nil {
+	if err := d.installEngine(ctx, f.arch, f.engine, e); err != nil {
 		return err
+	}
+	if len(p.FRP) > 0 {
+		if err := d.installEngine(ctx, f.arch, f.frp, frp); err != nil {
+			return err
+		}
 	}
 	if len(certificates(p, fleet.CertDNS)) > 0 {
 		if err := d.installLego(ctx, f); err != nil {
@@ -161,6 +166,7 @@ func (d *Deployer) Check(ctx context.Context, p *host.Plan, files, ruleSets map[
 func (d *Deployer) probe(ctx context.Context, p *host.Plan) (facts, error) {
 	script, err := execute("probe.sh", map[string]any{
 		"Engine":       engines[p.Engine].bin(),
+		"FRP":          frp.dir(),
 		"Certificates": certificates(p, fleet.CertHTTP, fleet.CertDNS),
 		"Lego":         legoBin(),
 		"CertDir":      engine.CertDir,
@@ -188,6 +194,8 @@ func (d *Deployer) probe(ctx context.Context, p *host.Plan) (facts, error) {
 			f.monitor = true
 		case "engine":
 			f.engine = true
+		case "frp":
+			f.frp = true
 		case "lego":
 			f.lego = true
 		case "openssl":
@@ -298,6 +306,10 @@ func (d *Deployer) provision(ctx context.Context, p *host.Plan) error {
 // releases, kept for a rollback until now, and the ufw rules princo opened
 // for ports it stopped using.
 func (d *Deployer) cleanup(ctx context.Context, p *host.Plan, e engineSpec) error {
+	keepFRP := ""
+	if len(p.FRP) > 0 {
+		keepFRP = frp.dir()
+	}
 	keepLego := ""
 	if len(certificates(p, fleet.CertDNS)) > 0 {
 		keepLego = legoDir()
@@ -305,6 +317,7 @@ func (d *Deployer) cleanup(ctx context.Context, p *host.Plan, e engineSpec) erro
 	script, err := execute("cleanup.sh", map[string]any{
 		"Root":         engineRoot,
 		"Keep":         e.dir(),
+		"KeepFRP":      keepFRP,
 		"LegoRoot":     legoRoot,
 		"KeepLego":     keepLego,
 		"LegoTimer":    LegoTimer,
@@ -347,14 +360,14 @@ mv "$tmp" "$dir"
 `
 
 // installEngine puts the engine's release on the host, unless it has it.
-func (d *Deployer) installEngine(ctx context.Context, f facts, e engineSpec) error {
-	if f.engine {
+func (d *Deployer) installEngine(ctx context.Context, arch string, installed bool, e engineSpec) error {
+	if installed {
 		return nil
 	}
 	name := e.release.Files[0]
-	a, ok := e.archive(f.arch)
+	a, ok := e.archive(arch)
 	if !ok {
-		return fmt.Errorf("there's no %s %s for %s", name, e.version, f.arch)
+		return fmt.Errorf("there's no %s %s for %s", name, e.version, arch)
 	}
 	data, err := d.Fetch(ctx, a.URL)
 	if err != nil {

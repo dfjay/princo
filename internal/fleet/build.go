@@ -80,6 +80,7 @@ func Build(cfg *config.Config, sec secrets.Getter) (*Fleet, error) {
 	b.subscription()
 	b.certificates()
 	b.monitor()
+	b.frp()
 	b.checkChains()
 	b.realityNames()
 	b.ruleData()
@@ -155,17 +156,17 @@ func (b *builder) nodes() {
 				ServerName: cmp.Or(c.Reality.ServerName, def.ServerName),
 				ShortID:    cmp.Or(c.Reality.ShortID, def.ShortID),
 				PublicKey:  c.Reality.PublicKey,
-				PrivateKey: b.secret(where+".reality.private_key", c.Reality.PrivateKey, secretReality(name), SecretRealityKey),
-				Transports: b.transports(where+".reality.transports", n.Engine, c.Reality.Transports, def.Transports),
+				PrivateKey: b.secret(where+".protocols.reality.private_key", c.Reality.PrivateKey, secretReality(name), SecretRealityKey),
+				Transports: b.transports(where+".protocols.reality.transports", n.Engine, c.Reality.Transports, def.Transports),
 			}
 			if n.Reality.ServerName == "" || n.Reality.ShortID == "" || n.Reality.PublicKey == "" {
-				b.errorf("%s.reality: server_name, short_id and public_key are required", where)
+				b.errorf("%s.protocols.reality: server_name, short_id and public_key are required", where)
 			}
 			n.Reality.TargetHost, n.Reality.TargetPort = n.Reality.ServerName, 443
 			if target := cmp.Or(c.Reality.Target, def.Target); target != "" {
 				var ok bool
 				if n.Reality.TargetHost, n.Reality.TargetPort, ok = hostPort(target); !ok {
-					b.errorf("%s.reality.target: want host:port, e.g. 127.0.0.1:8443, got %q", where, target)
+					b.errorf("%s.protocols.reality.target: want host:port, e.g. 127.0.0.1:8443, got %q", where, target)
 				}
 			}
 		}
@@ -180,24 +181,24 @@ func (b *builder) nodes() {
 					h.Masquerade = "https://" + n.Reality.ServerName
 				}
 				if h.Masquerade == "" {
-					b.errorf("%s.hysteria2: masquerade is required without reality.server_name to default to", where)
+					b.errorf("%s.protocols.hysteria2: masquerade is required without reality.server_name to default to", where)
 				}
 				if own.ObfsPassword != nil {
-					b.errorf("%s.hysteria2.obfs_password: needs obfs", where)
+					b.errorf("%s.protocols.hysteria2.obfs_password: needs obfs", where)
 				}
 			case !slices.Contains(hysteria2Obfs, h.Obfs):
-				b.errorf("%s.hysteria2.obfs: want none, %s, got %q", where, strings.Join(hysteria2Obfs, " or "), h.Obfs)
+				b.errorf("%s.protocols.hysteria2.obfs: want none, %s, got %q", where, strings.Join(hysteria2Obfs, " or "), h.Obfs)
 			default:
 				if own.Masquerade != "" {
-					b.errorf("%s.hysteria2.masquerade: has no effect with obfs, which hides the HTTP/3 server", where)
+					b.errorf("%s.protocols.hysteria2.masquerade: has no effect with obfs, which hides the HTTP/3 server", where)
 				}
-				h.ObfsPassword = b.secret(where+".hysteria2.obfs_password", cmp.Or(own.ObfsPassword, def.ObfsPassword), secretHysteria2Obfs, SecretPassword)
+				h.ObfsPassword = b.secret(where+".protocols.hysteria2.obfs_password", cmp.Or(own.ObfsPassword, def.ObfsPassword), secretHysteria2Obfs, SecretPassword)
 			}
 			n.Hysteria2 = h
 		}
 		if c.Naive != nil {
 			if c.Naive.Domain == "" {
-				b.errorf("%s.naive: domain is required", where)
+				b.errorf("%s.protocols.naive: domain is required", where)
 			}
 			n.Naive = &Naive{Domain: c.Naive.Domain}
 		}
@@ -208,7 +209,7 @@ func (b *builder) nodes() {
 		if served, ok := engineProtocols[n.Engine]; ok {
 			for _, p := range protocols {
 				if !slices.Contains(served, p) {
-					b.errorf("%s.%s: engine %s doesn't serve it", where, p, n.Engine)
+					b.errorf("%s.protocols.%s: engine %s doesn't serve it", where, p, n.Engine)
 				}
 			}
 		}
@@ -216,7 +217,7 @@ func (b *builder) nodes() {
 			b.errorf("%s: address is required", where)
 		}
 		if _, err := netip.ParseAddr(n.Address); err == nil && n.Hysteria2 != nil {
-			b.errorf("%s.hysteria2: needs address to be a domain, which its certificate is for", where)
+			b.errorf("%s.protocols.hysteria2: needs address to be a domain, which its certificate is for", where)
 		}
 
 		if dns := cmp.Or(c.DNS, d.DNS); dns != nil {
@@ -390,8 +391,8 @@ func (b *builder) monitor() {
 		where := fmt.Sprintf("monitor.reach[%d]", i)
 		rule := Reach{To: b.selector(where+".to", r.To)}
 		// Empty is all for to; here it would have every node check.
-		if r.From == "" {
-			b.errorf("%s.from: want the nodes that check: <tag>, !<tag> or all", where)
+		if r.From.Empty() {
+			b.errorf("%s.from: want the nodes that check: tag:<name>, !tag:<name>, all or a list of nodes", where)
 			continue
 		}
 		rule.From = b.selector(where+".from", r.From)
@@ -459,8 +460,8 @@ func (b *builder) channel(where, name string, c config.Channel) Channel {
 	default:
 		b.errorf("%s.type: want telegram or webhook, got %q", where, c.Type)
 	}
-	if c.Via != "" {
-		sel, err := parseSelector(c.Via)
+	if !c.Via.Empty() {
+		sel, err := b.parseSelector(c.Via)
 		switch {
 		case err != nil:
 			b.errorf("%s.via: %v", where, err)
@@ -485,8 +486,8 @@ func (b *builder) filled(where string, ref *secrets.SecretOrPlain, convention st
 }
 
 // selector parses s, which must select a node.
-func (b *builder) selector(where, s string) Selector {
-	sel, err := parseSelector(s)
+func (b *builder) selector(where string, s config.NodeSelector) Selector {
+	sel, err := b.parseSelector(s)
 	switch {
 	case err != nil:
 		b.errorf("%s: %v", where, err)
@@ -545,7 +546,7 @@ func (b *builder) subscription() {
 			taken[strings.ToLower(pt.Host)] = fmt.Sprintf("nodes.%s.passthrough sends it to %s", n.Name, pt.Target)
 		}
 		if n.Naive != nil {
-			taken[strings.ToLower(n.Naive.Domain)] = fmt.Sprintf("nodes.%s.naive.domain takes it to Naive; give one of them another name", n.Name)
+			taken[strings.ToLower(n.Naive.Domain)] = fmt.Sprintf("nodes.%s.protocols.naive.domain takes it to Naive; give one of them another name", n.Name)
 		}
 	}
 	s := &Subscription{Node: n, Fetch: map[string]SiteFetch{}}
@@ -693,7 +694,7 @@ func (b *builder) realityNames() {
 			continue
 		}
 		if loopsBack(n) {
-			b.errorf("nodes.%s.reality.target: %s is the node's own Reality listener, which would hand the handshake back to itself; point it at a site", n.Name, net.JoinHostPort(n.Reality.TargetHost, strconv.Itoa(n.Reality.TargetPort)))
+			b.errorf("nodes.%s.protocols.reality.target: %s is the node's own Reality listener, which would hand the handshake back to itself; point it at a site", n.Name, net.JoinHostPort(n.Reality.TargetHost, strconv.Itoa(n.Reality.TargetPort)))
 		}
 		if !n.Mux() {
 			continue
@@ -712,7 +713,7 @@ func (b *builder) realityNames() {
 			taken[strings.ToLower(n.Naive.Domain)] = "naive; give one of them another name"
 		}
 		if to, ok := taken[strings.ToLower(n.Reality.ServerName)]; ok {
-			b.errorf("nodes.%s.reality.server_name: the multiplexer sends %s to %s", n.Name, n.Reality.ServerName, to)
+			b.errorf("nodes.%s.protocols.reality.server_name: the multiplexer sends %s to %s", n.Name, n.Reality.ServerName, to)
 		}
 	}
 }
@@ -849,7 +850,7 @@ func (b *builder) buildClient(where string, c config.Client) Client {
 		if name == "direct" {
 			b.errorf("%s: \"direct\" is reserved", w)
 		}
-		sel, err := parseSelector(g.Nodes)
+		sel, err := b.parseSelector(g.Nodes)
 		if err != nil {
 			b.errorf("%s.nodes: %w", w, err)
 		}
@@ -867,8 +868,8 @@ func (b *builder) buildClient(where string, c config.Client) Client {
 			}
 		}
 		var relay *Selector
-		if g.Relay != "" {
-			switch r, err := parseSelector(g.Relay); {
+		if !g.Relay.Empty() {
+			switch r, err := b.parseSelector(g.Relay); {
 			case err != nil:
 				b.errorf("%s.relay: %w", w, err)
 			case !slices.ContainsFunc(b.f.Nodes, func(n *Node) bool { return r.Matches(n) && len(n.Dials(ClientEngine)) > 0 }):
@@ -1093,17 +1094,30 @@ func (b *builder) dns(where string, c *config.DNS, groups []string) *DNS {
 	return d
 }
 
-func parseSelector(s string) (Selector, error) {
-	switch {
-	case s == "" || s == "all":
-		return Selector{All: true}, nil
-	case strings.HasPrefix(s, "!") && len(s) > 1:
-		return Selector{Tag: s[1:], Negate: true}, nil
-	case strings.HasPrefix(s, "!"):
-		return Selector{}, fmt.Errorf("want <tag>, !<tag> or all, got %q", s)
-	default:
-		return Selector{Tag: s}, nil
+func (b *builder) parseSelector(s config.NodeSelector) (Selector, error) {
+	if s.Names != nil {
+		if len(s.Names) == 0 {
+			return Selector{}, errors.New("empty list of nodes")
+		}
+		for i, name := range s.Names {
+			if _, ok := b.f.Node(name); !ok {
+				return Selector{}, fmt.Errorf("unknown node %q", name)
+			}
+			if slices.Contains(s.Names[:i], name) {
+				return Selector{}, fmt.Errorf("duplicate node %q", name)
+			}
+		}
+		return Selector{Names: s.Names}, nil
 	}
+	if s.Expr == "" || s.Expr == "all" {
+		return Selector{All: true}, nil
+	}
+	tag, negated := strings.CutPrefix(s.Expr, "!")
+	tag = strings.TrimPrefix(tag, "tag:")
+	if tag == "" {
+		return Selector{}, fmt.Errorf("want tag:<name>, !tag:<name>, all or a list of nodes, got %q", s.Expr)
+	}
+	return Selector{Tag: tag, Negate: negated}, nil
 }
 
 // parseDNSAddress accepts udp://, tcp://, tls://, https://, quic:// URLs

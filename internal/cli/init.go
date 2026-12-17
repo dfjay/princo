@@ -26,11 +26,12 @@ defaults:
 nodes:
   nl:
     address: nl.example.com
-    reality:
-      server_name: www.microsoft.com # a real HTTPS site the node imitates
-      short_id: %s
-      public_key: <public key> # set by princo secret gen nodes/nl/reality
-    hysteria2: {}
+    protocols:
+      reality:
+        server_name: www.microsoft.com # a real HTTPS site the node imitates
+        short_id: %s
+        public_key: <public key> # set by princo secret gen nodes/nl/reality
+      hysteria2: {}
 
 users:
   alice: {}

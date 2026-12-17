@@ -3,17 +3,47 @@
 [← README](../README.md) · [Deployment guide](deployment.md)
 
 `princo.yaml` describes your servers, who can use them, and how traffic is
-routed. Start from the [minimal fleet](../examples/minimal/princo.yaml), or
-explore the [test fixture](../testdata/fleet/princo.yaml) for WARP, chains,
-custom DNS and both engines.
+routed. Start from the [minimal fleet](../examples/minimal/princo.yaml),
+try the [two-node tunnel](../examples/tunnels/princo.yaml), or explore the
+[test fixture](../testdata/fleet/princo.yaml) for WARP, DNS and both engines.
 
 Unknown YAML fields are errors. After parsing, princo checks references and
 settings together and reports the validation problems it finds in one pass.
 
-[Defaults](#defaults) · [Nodes](#nodesname) · [Users](#usersname) ·
+[Upgrade](#upgrading-an-existing-v1-file) · [Defaults](#defaults) · [Nodes](#nodesname) · [Users](#usersname) ·
 [Client profiles](#client) · [Rules](#rules) · [Rule data](#rule_data) ·
 [DNS](#dns) · [Engines](#engines) · [Subscriptions](#subscription) ·
 [Monitor](#monitor) · [Secrets](#secrets) · [Several files](#several-files)
+
+## Upgrading an existing v1 file
+
+Old v1 spellings still work, including in overlays. To see the current
+form, run the following **once per file**. Use a new destination next to
+the original so relative secret paths still work. Do not redirect onto
+the input file.
+
+```bash
+umask 077
+princo -c princo.yaml migrate > princo.new.yaml
+princo -c princo.new.yaml plan --node nl
+```
+
+Review the output before switching. Migration expands YAML aliases and may
+change formatting. It does not open the secret store, but the file may
+contain inline credentials. Secret paths and chain login IDs stay the same.
+
+| Earlier v1 | Current v1 |
+| --- | --- |
+| `reality`, `hysteria2`, `naive` on a node | `protocols.<name>` |
+| `egress: nl` | `exits: { default: nl }` |
+| `exits.us.egress` | `exits.us.via` |
+| `frp.nl: { bind_port: 7001, proxy_port: 17001 }` | `tunnels.nl: { type: frp, listen_port: 7001, local_port: 17001 }` |
+| `domestic`, `"!domestic"` as selectors | `tag:domestic`, `"!tag:domestic"` |
+
+The protocol and primary exit changes also apply to `defaults`. Do not
+specify both spellings of a field in one mapping. Each file is normalized
+before [merging](#several-files). For existing tunnels, review the
+[relay access rule](#tunnels) before deploying.
 
 ## File structure
 
@@ -61,6 +91,7 @@ can be shared without exposing them.
 | `nodes/<node>/reality` | the node's Reality private key |
 | `shared/hysteria2_obfs` | the Hysteria2 obfuscation password, shared by nodes with `obfs` |
 | `nodes/<node>/warp/{private_key,ipv4,ipv6}` | the node's WARP account |
+| `nodes/<node>/frp/<upstream>` | shared secret for one [reverse tunnel](#tunnels) |
 | `nodes/<node>/chain` | the secret for hops to a node's primary exit |
 | `nodes/<node>/chains/<upstream>/<exit>` | the secret for a [named exit on another node](#chaining-to-an-exit) |
 | `nodes/<node>/api` | the secret of the engine's API, with `stats: true` or, on a node with any WARP exit, [`monitor`](#monitor) |
@@ -69,8 +100,8 @@ can be shared without exposing them.
 | `monitor/<channel>/url` | the URL of a webhook channel of [`monitor`](#monitor) |
 
 `princo secret gen` generates every missing one it can: UUIDs, Reality key
-pairs (writing the public half to the node's `reality.public_key`) and the
-Hysteria2 obfuscation password. WARP and proxy credentials come from existing accounts,
+pairs (writing the public half to the node's `protocols.reality.public_key`), FRP link
+secrets and the Hysteria2 obfuscation password. WARP and proxy credentials come from existing accounts,
 and the monitor's channels have their own.
 
 To use another path, set the field to `!secret <path>`: for example, two
@@ -92,29 +123,29 @@ Every node inherits these; a node's own value wins.
 | --- | --- | --- |
 | `engine` | `sing-box` | what the nodes run: `sing-box` or `xray` (see [Engines](#engines)) |
 | `acme_email` | — | the email ACME certificates are registered with |
-| `reality` | — | default `server_name`, `target`, `short_id` of `reality` blocks, and the values of their `transports` |
-| `hysteria2` | — | default `masquerade`, `obfs`, `obfs_password` of `hysteria2` blocks |
-| `egress` | `direct` | see `nodes.<name>.egress` |
+| `protocols.reality` | — | default `server_name`, `target`, `short_id` of `reality` blocks, and the values of their `transports` |
+| `protocols.hysteria2` | — | default `masquerade`, `obfs`, `obfs_password` of `hysteria2` blocks |
+| `exits.default` | `direct` | inherited [primary exit](#exits); named exits belong to individual nodes |
 | `dns` | — | see [DNS](#dns); a node's block replaces the default block |
 | `rules` | — | see [Rules](#rules); a node's `rules`, even empty, replace them |
 | `log` | `warn` | the engine's log level: `debug`, `info`, `warn`, `error` or `none` |
 | `stats` | `false` | report connections to [`princo stats`](deployment.md#watching-who-connects) (sing-box only); its API's secret is at `nodes/<node>/api` |
 
-A protocol block in `defaults` only supplies values: a node serves a
-protocol when it has its own block, even an empty one (`hysteria2: {}`).
-The same goes for the blocks of `reality.transports`.
+A block in `defaults.protocols` supplies values but does not enable a
+protocol. Enable it under the node's `protocols`, even with an empty
+block (`hysteria2: {}`). The same goes for `reality.transports`.
 
 ## `nodes.<name>`
 
 | Field | Description |
 | --- | --- |
 | `address` | the host name or IP apps connect to; required for `reality` and `hysteria2` |
-| `reality` | serve VLESS-Reality over TCP 443, by its `transports` |
-| `hysteria2` | serve Hysteria2 over UDP 443 |
-| `naive` | serve NaiveProxy over TCP 443 |
-| `egress` | [primary exit](#egress): `direct`, `warp`, `proxy:<name>`, `<node>` or `<node>:<exit>` |
-| `exits` | [additional exits](#exits) users can select on the same listeners |
-| `warp` | the WARP account for `egress: warp` (*secret* fields) |
+| `protocols.reality` | serve [VLESS-Reality](#reality) over TCP 443, by its transports |
+| `protocols.hysteria2` | serve [Hysteria2](#hysteria2) over UDP 443 |
+| `protocols.naive` | serve [NaiveProxy](#naive) over TCP 443 |
+| `exits` | [primary and named exits](#exits) on the same listeners |
+| `tunnels` | [reverse tunnels](#tunnels) for specific hops to other nodes |
+| `warp` | the WARP account for any exit through WARP (*secret* fields) |
 | `tags` | labels client groups select nodes by |
 | `ipv6` | defaults to `true`; set `false` when the node has no IPv6, so the client refuses IPv6 destinations and AAAA answers for traffic routed through it; for the user's own network see [`client`](#client) |
 | `passthrough` | other TLS sites on 443: `host: target` (see below) |
@@ -144,9 +175,10 @@ own instead, so its name, certificate and site agree:
 nodes:
   fr:
     address: fr.example.com
-    reality:
-      server_name: fr.example.com
-      target: 127.0.0.1:8443   # an HTTPS site for fr.example.com on the node
+    protocols:
+      reality:
+        server_name: fr.example.com
+        target: 127.0.0.1:8443   # an HTTPS site for fr.example.com on the node
 ```
 
 The site is yours to serve, with a certificate for `server_name`. Reality
@@ -170,15 +202,17 @@ block of `transports` enables one, on the same port, server name and keys:
 ```yaml
 nodes:
   fr:
-    reality:
-      transports:
-        grpc: { service_name: a1b2c3 }
+    protocols:
+      reality:
+        transports:
+          grpc: { service_name: a1b2c3 }
   fi:
     engine: xray
-    reality:
-      transports:
-        tcp: {}
-        xhttp: { path: /f7Kq2m }
+    protocols:
+      reality:
+        transports:
+          tcp: {}
+          xhttp: { path: /f7Kq2m }
 ```
 
 | Transport | Fields | Description |
@@ -214,7 +248,7 @@ On a sing-box node, an app connecting over `grpc` can name the address it
 comes from, which is then the one [`princo stats`](deployment.md#watching-who-connects)
 shows for it: there the addresses tell nothing about who shares a
 subscription. Whatever
-else connects to the node, a [chain](#egress) hop, a
+else connects to the node, a [chain](#exits) hop, a
 [relayed](#relay) connection or a [monitor](#monitor)'s reports, takes the
 first of `tcp`, `grpc`, `xhttp` that the node serves and its own engine
 speaks.
@@ -243,14 +277,19 @@ must then be a domain pointing at the node.
 | --- | --- |
 | `domain` | the domain Naive is served on; needs a [certificate](#certificates) and a DNS record pointing at the node |
 
-### `egress`
+### `exits`
+
+`exits.default` is the primary destination for everyone on a node. It
+inherits `defaults.exits.default`, otherwise `direct`. Write a destination
+directly (`default: nl`) or as `default: { via: nl }`. Other exit names
+require both `via` and `users`. The available destinations are:
 
 - `direct`: out of the node itself.
 - `warp`: through Cloudflare WARP, with the node's `warp` account.
 - `proxy:<name>`: through a gateway in [proxies](#proxies), dialed directly
   by the node. It never uses the node's WARP or chain to get there.
 - `<node>` or `<node>:default`: through another node's primary exit over
-  VLESS-Reality. For example, `egress: fr` on `de` uses `nodes/de/chain`
+  VLESS-Reality. For example, `default: fr` on `de` uses `nodes/de/chain`
   as its hop secret on `fr`.
 - `<node>:<exit>`: through a specific [named exit](#exits) on that node.
   The prefix `proxy:` is reserved for external gateways.
@@ -268,28 +307,28 @@ credentials with Germany:
 ```yaml
 nodes:
   fr:
-    egress: direct
     exits:
-      warp: { egress: warp, users: all }
-      residential: { egress: proxy:home, users: [alice] }
+      default: direct
+      warp: { via: warp, users: all }
+      residential: { via: proxy:home, users: [alice] }
   de:
     tags: [entry]
     exits:
-      france: { egress: fr, users: all }
-      france-warp: { egress: fr:warp, users: all }
-      france-home: { egress: fr:residential, users: [alice] }
+      france: { via: fr, users: all }
+      france-warp: { via: fr:warp, users: all }
+      france-home: { via: fr:residential, users: [alice] }
 
 client:
   groups:
     proxy:
-      nodes: entry
+      nodes: tag:entry
       exits: [default, france, france-warp, france-home]
   final: proxy
 ```
 
 With access to both nodes, Alice can choose `de-reality · france-home`
 to go through `de` and `fr` to the gateway, bypassing WARP. To make
-that the primary route on `de`, set `nodes.de.egress: fr:residential`
+that the primary route on `de`, set `nodes.de.exits.default: fr:residential`
 instead. Everyone using that route must then be allowed on `fr:residential`.
 
 - `users: all` accepts transit from a configured chain even if the user
@@ -308,6 +347,65 @@ instead. Everyone using that route must then be allowed on `fr:residential`.
   a list has no effect. Chains using only primary exits keep their original
   UUIDs. See [rolling out chain changes](deployment.md#rolling-out-chain-changes).
 
+### `tunnels`
+
+Use an [FRP](https://github.com/fatedier/frp) reverse tunnel when the exit
+can open a connection to the entry, but not the other way round. Define it
+**on the entry**, keyed by the next node. For example, add this to two
+existing nodes with Reality:
+
+```yaml
+nodes:
+  ru:
+    exits: { default: nl }
+    tunnels:
+      nl: { type: frp, listen_port: 7001 }
+```
+
+The client still connects to `ru`, and traffic still exits through `nl`.
+But `frpc` on `nl` connects to `frps` on `ru`, not vice versa. On `ru`:
+
+- `type` is required. Currently only `frp` is supported.
+- `listen_port` is the TCP port `nl` connects to at `ru.address`. Allow it
+  from the upstream in your provider's firewall.
+- `local_port` is the forwarded TCP port on **127.0.0.1 only**. Never
+  open it in a firewall. Omit it for a stable port in 10000–29999 derived
+  from the two node names. Adding links won't renumber existing ones.
+  `princo plan --node ru` shows both ports under `frp`. If a port is
+  taken, set `local_port` explicitly. All ports on one entry must be
+  distinct, 1024–65535 except 8443–8447.
+
+Both engines can use FRP. The tunnel carries the existing
+VLESS-Reality hop, not a new client protocol or a general UDP forward.
+It applies to all primary and named [chains](#exits) to that node,
+[monitor reports](#notify) sent through it, and [client relays](#relay).
+A link needs a chain, monitor route or at least one eligible relay user.
+
+FRP does not fix incompatibility between Reality implementations. In
+particular, sing-box 1.14.3 as dialer omits the hybrid key share required
+by Xray 26.9.9 and 26.10.21 as listener. Prefer a sing-box listener for
+hops dialed by that version of sing-box (including client profiles). Check
+the actual VLESS login, not just the TLS probe, before migrating a route.
+
+For relay-only use add `tunnels` to the relay without changing its
+`exits.default`. **Relay access requires access to both nodes.** Any user
+allowed on both can use the tunnel even when no group shows the relay.
+Changing a group changes presentation, not server permissions. This differs
+from the original FRP implementation, which also required group membership.
+
+Refresh relayed profiles after adding a tunnel or changing its local port.
+They send a reserved destination (`192.0.2.1:local_port`) inside the entry
+connection. Before ordinary destination rules, the entry forwards only
+that socket for eligible users. The exit authenticates the inner connection.
+Straight connections and old profiles keep the exit's public address.
+
+Each link gets its own service pair and secret. The upstream checks the
+entry's pinned TLS certificate; the entry accepts a token and permits only
+that link's forwarded port. Both credentials derive from the link secret.
+If the tunnel goes down the hop fails, without falling back to a public
+connection. An app's automatic group can still choose other members.
+See [deploying reverse tunnels](deployment.md#reverse-tunnels).
+
 ### `proxies`
 
 Define external gateways once at the top level. For a node that should
@@ -322,7 +420,7 @@ proxies:
 
 nodes:
   nl:
-    egress: proxy:home
+    exits: { default: proxy:home }
 ```
 
 Set the provider's credentials in the secret store, not in the address:
@@ -349,7 +447,7 @@ than UDP for client DNS sent through a TCP-only exit. This does not prevent a
 client from reaching the node over Hysteria2. If the gateway fails, the
 node does not retry through WARP or direct.
 
-### `exits`
+### Offering named exits
 
 To let users switch without redeploying, keep the same `proxies` block
 but use this instead of setting the gateway as the primary exit:
@@ -357,10 +455,10 @@ but use this instead of setting the gateway as the primary exit:
 ```yaml
 nodes:
   nl:
-    egress: direct
     exits:
-      warp: { egress: warp, users: all }
-      residential: { egress: proxy:home, users: [alice] }
+      default: direct
+      warp: { via: warp, users: all }
+      residential: { via: proxy:home, users: [alice] }
 
 client:
   groups:
@@ -372,12 +470,12 @@ With the [minimal fleet](../examples/minimal/princo.yaml), Alice now has
 `nl-reality`, `nl-reality · warp` and `nl-reality · residential`, plus
 their Hysteria2 equivalents. Bob has only the first two exits. The WARP
 exit needs the [node's WARP account](#warp); omit that exit and its group
-entry to run without WARP. Any exit can use any [egress](#egress),
+entry to run without WARP. Any exit can use any [destination](#exits),
 including a [chain to another node's primary or named exit](#chaining-to-an-exit).
 
-- `default` means the node's primary egress. It is always available to
-  users of that node and cannot be redefined. A named exit requires both
-  `egress` and `users`: either `all` users of the node or an explicit
+- `default` means the node's primary exit. It is always available to
+  users of that node and cannot have a `users` list. A named exit requires
+  `via` and `users`: either `all` users of the node or an explicit
   nonempty list of them. Remove explicit references before `user remove`.
 - The server authenticates each permitted user/exit pair separately on the
   same ports. Exit credentials derive from the user's UUID, node and exit
@@ -385,8 +483,8 @@ including a [chain to another node's primary or named exit](#chaining-to-an-exit
   them as `alice.residential`; `--user alice` includes those rows.
 - Profiles and share links include every authorized variant, never the
   upstream credentials. Groups control presentation, **not** access.
-  A [relay](#relay) uses its own primary path to reach the selected exit
-  node. A member ID such as `nl/reality:residential@ru` selects that path.
+  A [relay](#relay) uses its primary path or the configured [tunnel](#tunnels)
+  to reach the selected exit node. A member ID such as `nl/reality:residential@ru` selects that path.
 - Node `reject` and `sniff` rules apply to all exits. Node `direct` rules
   are explicit exceptions on the primary path only. To send everything
   through a primary proxy, clear inherited direct exceptions with `rules: []`
@@ -394,7 +492,7 @@ including a [chain to another node's primary or named exit](#chaining-to-an-exit
 
 ### `warp`
 
-For `egress: warp`, provide an existing WARP account. princo reads its
+For a WARP exit, provide an existing WARP account. princo reads its
 credentials; it does not register an account.
 
 | Field | Conventional secret path | Description |
@@ -533,11 +631,28 @@ a group, its `<group>-auto` or `direct`.
 Apps remember what was selected in a group by these names, so changing
 the label, as changing a node's transport, has users select again.
 
+### Node selectors
+
+Client groups (`nodes`, `relay`), monitor checks (`from`, `to`) and
+notification channels (`via`) use the same selectors:
+
+| Value | Meaning |
+| --- | --- |
+| `all` | every node |
+| `[nl, us]` | exactly these node names, not tags; a nonempty list without duplicates |
+| `tag:europe` | nodes with `tags: [europe]` |
+| `"!tag:domestic"` | nodes without that tag; quote the leading `!` in YAML |
+
+A selector filters nodes, not their order. A user's `nodes` list still
+determines profile order and permissions; it takes literal names only.
+Leave it out to allow every node. Bare scalar tags are still accepted:
+`nodes: nl` means the tag `nl`, whereas `nodes: [nl]` means the node.
+
 ### `client.groups.<name>`
 
 | Field | Default | Description |
 | --- | --- | --- |
-| `nodes` | `all` | members: `all`, `<tag>`, or `!<tag>` (without the tag) |
+| `nodes` | `all` | members matching a [node selector](#node-selectors) |
 | `exits` | `[default]` | ordered [exits](#exits) per node. Inaccessible or absent entries are omitted. If a user has none in an explicit list, set a `fallback` or give them a different group. `auto` probes all included exits, which can cost traffic. |
 | `relay` | — | nodes the members are also offered through, selected like `nodes` (see below) |
 | `default` | `first`, or `auto` with `auto` | the preselected member: `first`, `auto`, `direct`, or a member's [ID](#label) such as `fr/reality`, of a node and a protocol the group offers; `direct` needs `include_direct`. Users who haven't got that node get `first` |
@@ -550,10 +665,6 @@ the [`label`](#label): `fr-reality`, `fr-hysteria2`, `fr-naive`, and
 `fr-reality-grpc` for Reality over gRPC. XHTTP has no member, as sing-box
 doesn't speak it. `direct` is reserved.
 
-For example, tag a node with `tags: [europe]`, then use a group with
-`nodes: europe` to offer its protocols. Quote negated selectors in YAML:
-`nodes: "!europe"`.
-
 #### `relay`
 
 Where a network lets connections through to some nodes only, such as those
@@ -561,13 +672,13 @@ in its own country, `relay` offers the others through them:
 
 ```yaml
 nodes:
-  ru: { tags: [domestic], egress: direct }   # reality, address: as usual
+  ru: { tags: [domestic], exits: { default: direct } }   # protocols, address: as usual
 
 client:
   groups:
     select:
-      nodes: "!domestic"
-      relay: domestic
+      nodes: "!tag:domestic"
+      relay: tag:domestic
 ```
 
 A user of `fr` and `ru` then has `fr-reality@ru` beside `fr-reality`: the
@@ -582,16 +693,16 @@ read, and `fr` still sees the user, with `ru`'s address.
   `reality` with a [transport](#transports) sing-box speaks, and a
   member's other protocols are offered straight only. Over gRPC the
   member is `fr-reality-grpc@ru`.
-- Nodes need nothing for it. The relay treats the connection like any
-  other of the user's, so its `rules` and `egress` must let it out to the
-  member's `address` on port 443: `egress: direct` does.
+- Without [FRP](#tunnels), nodes need nothing for it. The relay treats the
+  connection like any other of the user's, so its rules and default exit
+  must allow the member's `address` on port 443: `default: direct` does.
 - A relay needn't be among the group's `nodes`, and `relay` doesn't put it
   there: above, `select` offers `fr` through `ru` but not `ru` itself. Its
   users may still leave through it where another group offers it.
 - IPv6 follows the member: a relay with `ipv6: false` still carries IPv6
   to a member that has it.
 
-Unlike a [server-side chain](#egress), a relay carries the app's encrypted
+Unlike a [server-side chain](#exits), a relay carries the app's encrypted
 connection to the next node. The app logs in there as the user, and the
 relay cannot read what it carries.
 
@@ -722,7 +833,7 @@ dns:
 | `optimistic` | answer from an expired cache while refreshing |
 | `rules` | `{ match: [...], server: <name> }`; domain conditions only |
 
-A node queries its servers directly, not through its `egress`: a stalled
+A node queries its servers directly, not through its default exit: a stalled
 WARP or upstream must not break the lookups the node itself needs, such as
 the REALITY handshake target.
 
@@ -940,7 +1051,7 @@ monitor:
   notify:
     ops: { type: telegram }   # the bot and the chat from the secrets
   reach:
-    - from: domestic          # nodes with this tag check that they reach the others
+    - from: tag:domestic          # nodes with this tag check that they reach the others
   interval: 2m
 ```
 
@@ -987,20 +1098,20 @@ Telegram can't be reached from some countries:
 
 | Field | Default | Description |
 | --- | --- | --- |
-| `via` | — | the nodes that reach the channel: a [tag](#nodesname), `!tag` or `all`. The others send their reports through them |
+| `via` | — | the nodes that reach the channel: a [node selector](#node-selectors). The others send their reports through them |
 
 ```yaml
 monitor:
   notify:
-    ops: { type: telegram, via: "!domestic" }
+    ops: { type: telegram, via: "!tag:domestic" }
 ```
 
 A node `via` selects reports on its own. Every other node reports through
 the selected ones that serve `reality` by a [transport](#transports) its
 engine speaks, over the tunnel a
-[chain](#egress) uses but with its own UUID, the *secret*
+[chain](#exits) uses but with its own UUID, the *secret*
 `nodes/<node>/monitor`; there the reports leave directly, whatever the
-node's `egress`. A run tries up to three of them, so the report that one
+node's default exit. A run tries up to three of them, so the report that one
 is blocked leaves through another: first those it can still
 [reach](#reach), and of them those no report has failed to leave through.
 
@@ -1008,7 +1119,7 @@ The reports enter the tunnel through a proxy of the node's engine on
 `127.0.0.1:8447`, behind that UUID as its password.
 
 `via` doesn't help a node whose engine is down, or one cut off from every
-node it selects. Have the others watch it: `reach: [{ from: "!domestic", to: domestic }]`.
+node it selects. Have the others watch it: `reach: [{ from: "!tag:domestic", to: tag:domestic }]`.
 
 The body a webhook gets:
 
@@ -1033,14 +1144,14 @@ The body a webhook gets:
 ### `reach`
 
 A list of rules: the nodes `from` selects check that they reach the ones
-`to` selects, themselves aside. Both take a [tag](#nodesname), `!tag` for
-the nodes without it, or `all`; `to` is `all` when omitted.
+`to` selects, themselves aside. Both take a [node selector](#node-selectors);
+`to` is `all` when omitted.
 
 ```yaml
 monitor:
   reach:
-    - from: domestic              # every other node, from inside the country
-    - { from: eu, to: "!eu" }     # and the rest of the world from Europe
+    - from: tag:domestic              # every other node, from inside the country
+    - { from: tag:eu, to: "!tag:eu" }     # and the rest of the world from Europe
 ```
 
 ### Checks
@@ -1058,6 +1169,12 @@ Every node checks:
 - **WARP**, with any WARP exit on sing-box: that a request through it gets an
   answer. The check goes through the engine's API, so the node needs the
   secret `nodes/<node>/api`, which `princo secret gen` makes.
+
+An entry with [FRP](#tunnels) also checks each tunnel (`frp/<upstream>`):
+it connects to the local forwarded port and attempts a TLS handshake
+with the upstream Reality server name. This checks that the tunnel passes
+data, not that a user can authenticate or reach the internet. A separate
+`reach/<upstream>` check still tests the direct public path.
 
 Nodes that a [`reach`](#reach) rule selects also check **reachability**:
 they connect to TCP 443 of the rule's nodes and, where one serves Reality or
@@ -1216,9 +1333,10 @@ princo -c vpn/princo.yaml -c ../fleet/princo.yaml plan --node fr
 # vpn/princo.yaml, public
 princo: v1
 defaults:
-  reality: { server_name: www.samsung.com }
+  protocols:
+    reality: { server_name: www.samsung.com }
 nodes:
-  fr: { reality: {}, hysteria2: {} }
+  fr: { protocols: { reality: {}, hysteria2: {} } }
 ```
 
 ```yaml
@@ -1227,7 +1345,8 @@ princo: v1
 nodes:
   fr:
     address: fr.example.com
-    reality: { short_id: 1a3287df, public_key: rTfvDnYUF2iyaHAreWAuNEJ2MipD-PGBiDysUvNJHjM }
+    protocols:
+      reality: { short_id: 1a3287df, public_key: rTfvDnYUF2iyaHAreWAuNEJ2MipD-PGBiDysUvNJHjM }
 users:
   alice: {}
 secrets:

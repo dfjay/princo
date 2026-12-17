@@ -107,7 +107,8 @@ secrets:
 	require.NoError(t, err)
 	require.Equal(t, []string{"us", "de"}, cfg.Nodes.Keys())
 	de, _ := cfg.Nodes.Get("de")
-	require.Equal(t, "warp", de.Egress)
+	x, _ := de.Exits.Get("default")
+	require.Equal(t, "warp", x.Via)
 	require.Equal(t, []string{"alice", "bob"}, cfg.Users.Keys(), "merged keys take the place of <<")
 	require.Equal(t, []string{"users/*"}, cfg.Secrets.Keys())
 
@@ -154,7 +155,7 @@ client:
 	require.NoError(t, err)
 	require.Equal(t, []string{"select", "ru-select"}, router.Groups.Keys())
 	sel, _ := router.Groups.Get("select")
-	require.Equal(t, Group{Nodes: "!domestic", Default: "auto", Auto: true}, sel)
+	require.Equal(t, Group{Nodes: NodeSelector{Expr: "!domestic"}, Default: "auto", Auto: true}, sel)
 	require.Equal(t, []Rule{{Action: "sniff"}}, router.Rules, "lists are replaced")
 	require.Equal(t, "select", router.Final)
 	require.Nil(t, alice.IPv6, "left to the profile")

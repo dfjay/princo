@@ -255,6 +255,43 @@ machine instead, select its package set:
 services.princo.planPkgs = inputs.nixpkgs.legacyPackages.aarch64-darwin;
 ```
 
+## Reverse tunnels
+
+For an [FRP hop](config.md#tunnels) from `ru` through `nl`, the network must
+allow new TCP connections **from nl to ru** on the configured `listen_port`.
+Reversing the connection cannot fix a block in both directions. Try one
+pair before moving other routes.
+
+```bash
+princo secret gen
+princo plan --node ru
+princo plan --node nl
+princo deploy --node nl
+princo deploy --node ru
+```
+
+Deploy both ends from the same config. The upstream retries while the
+entry is being deployed. SSH deploy installs checksum-pinned FRP binaries
+on nodes that need them and runs `frps verify` or `frpc verify` before
+restarting services. Use systemd 247 or newer for service credentials.
+On NixOS rebuild both hosts instead; the module uses `enginePkgs.frp`.
+If using a client relay, redeploy the subscription host too, then refresh
+the profiles. For a server chain alone, profiles need no change.
+
+On the entry, inspect `systemctl status princo-frps-nl.service` and
+`ss -ltn`: the loopback proxy port appears only after the client registers.
+On the upstream check `systemctl status princo-frpc-ru.service`. A running
+service alone does not prove connectivity. With [monitoring](#monitoring)
+enabled, compare `frp/nl` with a direct `reach/nl` check on the entry,
+then test traffic through the selected exit from a client.
+
+To rotate the link secret use `princo secret gen --force nodes/ru/frp/nl`
+and redeploy both ends; expect an interruption while they disagree.
+To revert to ordinary forwarding, remove the link from `tunnels`, redeploy
+both ends and refresh any relayed profiles. For a development build, use
+a matching `--princo-deb` on both hosts so the host-side apply command
+also handles stopping removed tunnel services.
+
 ## Sharing port 443
 
 When protocols or HTTPS sites share TCP 443, princo configures an nginx
@@ -348,7 +385,7 @@ monitor:
   notify:
     ops: { type: telegram }
   reach:
-    - from: domestic
+    - from: tag:domestic
 ```
 
 ```bash

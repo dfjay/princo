@@ -43,6 +43,34 @@ func TestGolden(t *testing.T) {
 	}
 }
 
+func TestFRP(t *testing.T) {
+	f := fleettest.WithFRP(t, fixture, fleet.Xray)
+	data, err := New().RenderServer(f, "relay")
+	require.NoError(t, err)
+	var cfg map[string]any
+	require.NoError(t, json.Unmarshal(data, &cfg))
+	sniff := cfg["inbounds"].([]any)[0].(map[string]any)["sniffing"].(map[string]any)
+	require.Equal(t, []any{fleet.RelayIP}, sniff["ipsExcluded"])
+	require.Contains(t, cfg["routing"].(map[string]any)["rules"], map[string]any{
+		"user": []any{"bob"}, "network": "tcp", "ip": []any{fleet.RelayIP},
+		"port": "17002", "outboundTag": "frp:us",
+	})
+	obs := cfg["outbounds"].([]any)
+	hop := obs[0].(map[string]any)["settings"].(map[string]any)
+	require.Equal(t, "127.0.0.1", hop["address"])
+	require.Equal(t, 17001.0, hop["port"])
+	require.Contains(t, obs, map[string]any{
+		"protocol": "freedom", "tag": "frp:us",
+		"settings": map[string]any{
+			"redirect": "127.0.0.1:17002",
+			"finalRules": []any{map[string]any{
+				"action": "allow", "network": "tcp", "ip": []any{"127.0.0.1/32"}, "port": "17002",
+			}},
+		},
+	})
+	xrayCheck(t, data)
+}
+
 func TestExits(t *testing.T) {
 	f := fleettest.WithExits(t, fixture)
 	data, err := New().RenderServer(f, "fi")

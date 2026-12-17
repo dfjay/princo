@@ -69,6 +69,11 @@ func Files(f *fleet.Fleet, node string) (map[string][]byte, error) {
 		return nil, err
 	}
 	files := map[string][]byte{ConfigFile(n.Engine): append(cfg, '\n')}
+	for s, t := range frpServices(n) {
+		if err := s.render(files, t); err != nil {
+			return nil, fmt.Errorf("%s: %w", s.Config, err)
+		}
+	}
 	certs := certificates(f, n, cfg)
 	for _, c := range certs {
 		addCertFiles(files, f.CertificateNamed(c.Name))
@@ -147,6 +152,12 @@ func monitorConfig(f *fleet.Fleet, n *fleet.Node, certs []Certificate) *monitor.
 			Password: n.MonitorUUID,
 		}
 	}
+	for _, t := range n.FRP {
+		c.Reach = append(c.Reach, monitor.Target{
+			Node: t.Upstream.Name, Address: "127.0.0.1", Port: t.ProxyPort,
+			ServerName: t.Upstream.Reality.ServerName, Tunnel: true,
+		})
+	}
 	for _, m := range f.Reaches(n) {
 		t := monitor.Target{Node: m.Name, Address: m.Address, Port: 443}
 		switch {
@@ -187,7 +198,8 @@ type Plan struct {
 	// RuleData is what the rule sets are built from.
 	RuleData fleet.RuleData `json:"rule_data"`
 	// Subscription is the site the node serves; nil on other nodes.
-	Subscription *Site `json:"subscription,omitzero"`
+	Subscription *Site        `json:"subscription,omitzero"`
+	FRP          []FRPService `json:"frp,omitempty"`
 	// Monitor is the checks the node runs on a timer; nil without monitor:.
 	Monitor *Monitor `json:"monitor,omitzero"`
 	// Secrets are the ones rendering this node's files reads.
@@ -339,6 +351,12 @@ func NewPlan(f *fleet.Fleet, node string, locate func(path string) (string, int)
 	}
 	if n.Reality != nil || n.Mux() {
 		p.TCPPorts = append(p.TCPPorts, 443)
+	}
+	for s, t := range frpServices(n) {
+		p.FRP = append(p.FRP, s)
+		if t.Entry == n {
+			p.TCPPorts = append(p.TCPPorts, t.BindPort)
+		}
 	}
 	if n.Hysteria2 != nil {
 		p.UDPPorts = append(p.UDPPorts, 443)

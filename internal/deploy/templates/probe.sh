@@ -22,6 +22,7 @@ if [ -e {{.LoopbackUnit}} ]; then
 	echo loopback
 fi
 [ -x {{q .Engine}} ] && echo engine
+[ -x {{q .FRP}}/frps ] && [ -x {{q .FRP}}/frpc ] && echo frp
 [ -x {{q .Lego}} ] && echo lego
 command -v openssl >/dev/null && echo openssl
 if command -v princo >/dev/null; then

@@ -1,0 +1,22 @@
+# Written by princo deploy; changes here are overwritten.
+[Unit]
+Description=princo reverse tunnel ({{.Service.Name}})
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+DynamicUser=yes
+{{- range .Service.Files}}
+LoadCredential={{.}}:{{$.Dir}}/{{.}}
+{{- end}}
+ExecStart=/usr/bin/env -C %d {{.Bin}} -c {{.Service.Config}}
+Restart=always
+RestartSec=10s
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

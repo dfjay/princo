@@ -62,6 +62,7 @@ type Warp struct {
 
 // Target is a node's TCP port to connect to.
 type Target struct {
+	Tunnel  bool   `json:"tunnel,omitzero"`
 	Node    string `json:"node"`
 	Address string `json:"address"`
 	Port    int    `json:"port"`

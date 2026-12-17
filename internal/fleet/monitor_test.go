@@ -182,7 +182,7 @@ func TestBuild_MonitorErrors(t *testing.T) {
 		"unknown type":       {"monitor: { notify: { ops: { type: pager } } }", `monitor.notify.ops.type: want telegram or webhook, got "pager"`},
 		"another's field":    {"monitor: { notify: { hook: { type: webhook, chat: x } } }", "monitor.notify.hook.chat: a webhook channel has none"},
 		"via no one":         {"monitor: { notify: { ops: { type: telegram, via: abroad } } }", "monitor.notify.ops.via: no node with reality matches abroad"},
-		"via malformed":      {`monitor: { notify: { ops: { type: telegram, via: "!" } } }`, "monitor.notify.ops.via: want <tag>, !<tag> or all"},
+		"via malformed":      {`monitor: { notify: { ops: { type: telegram, via: "!" } } }`, "monitor.notify.ops.via: want tag:<name>, !tag:<name>, all or a list of nodes"},
 		"empty value":        {`monitor: { notify: { ops: { type: telegram, chat: "" } } }`, "monitor.notify.ops.chat: is empty"},
 	} {
 		t.Run(name, func(t *testing.T) {

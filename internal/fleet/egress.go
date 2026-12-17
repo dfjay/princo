@@ -96,6 +96,25 @@ func (b *builder) proxies() map[string]*Proxy {
 // egress resolves defaults and named exits through the same lookup.
 func (b *builder) egress() {
 	proxies := b.proxies()
+	primary := func(where string, exits config.Ordered[config.Exit], fallback string) string {
+		x, ok := exits.Get("default")
+		if !ok {
+			return fallback
+		}
+		if x.Users.All || x.Users.Names != nil {
+			b.errorf("%s.exits.default: the primary egress always allows all users of the node; omit users", where)
+		}
+		return x.Via
+	}
+	for name := range b.cfg.Defaults.Exits.All() {
+		if name != "default" {
+			b.errorf("defaults.exits.%s: only default can be inherited", name)
+		}
+	}
+	def := primary("defaults", b.cfg.Defaults.Exits, "direct")
+	if def == "" {
+		b.errorf("defaults.exits.default: specify a destination")
+	}
 	for _, n := range b.f.Nodes {
 		c, _ := b.cfg.Nodes.Get(n.Name)
 		where := "nodes." + n.Name
@@ -122,14 +141,14 @@ func (b *builder) egress() {
 			}
 			return b.chain(n, field, target, credentials)
 		}
-		n.Egress = resolve(where+".egress", cmp.Or(c.Egress, b.cfg.Defaults.Egress, "direct"))
+		n.Egress = resolve(where+".exits.default", primary(where, c.Exits, def))
 		for name, x := range c.Exits.All() {
 			field := where + ".exits." + name
 			b.checkName(field, name)
 			if name == "default" {
-				b.errorf("%s: default is the node's primary egress", field)
+				continue
 			}
-			n.Exits = append(n.Exits, Exit{Name: name, Egress: resolve(field+".egress", x.Egress), all: x.Users.All})
+			n.Exits = append(n.Exits, Exit{Name: name, Egress: resolve(field+".via", x.Via), all: x.Users.All})
 		}
 	}
 }
@@ -179,14 +198,15 @@ func (b *builder) chain(n *Node, field, target string, credentials map[string]st
 // all the way through intermediate hops, including their primary routes.
 func (b *builder) checkChains() {
 	grants := map[Egress][]string{}
-	check := func(field string, e *Egress, users []string) {
+	check := func(field, identity string, e *Egress, users []string) {
 		path := b.checkChain(field, e, users)
 		if len(path) == 0 {
 			return
 		}
 		// Keep distinct entry paths separate even if they converge on
 		// one shared hop. User names are sorted and cannot contain commas.
-		grant := field + ":" + strings.Join(users, ",")
+		// Wire identities retain the original v1 spelling across YAML migration.
+		grant := identity + ":" + strings.Join(users, ",")
 		for _, hop := range path {
 			grants[hop] = append(grants[hop], grant)
 		}
@@ -201,12 +221,13 @@ func (b *builder) checkChains() {
 			for _, u := range b.f.UsersOf(n) {
 				users = append(users, u.Name)
 			}
-			check(where+".egress", &n.Egress, users)
+			check(where+".exits.default", where+".egress", &n.Egress, users)
 		}
 		for i := range n.Exits {
 			x := &n.Exits[i]
 			if x.Egress.Node != nil {
-				check(where+".exits."+x.Name+".egress", &x.Egress, slices.Sorted(maps.Keys(x.accounts)))
+				field := where + ".exits." + x.Name
+				check(field+".via", field+".egress", &x.Egress, slices.Sorted(maps.Keys(x.accounts)))
 			}
 		}
 	}
@@ -259,7 +280,7 @@ func (b *builder) checkExitUUIDs(n *Node) {
 				key = realityIdentity(key)
 			}
 			if prev, ok := seen[key]; ok && prev.Exit != a.Exit {
-				b.errorf("nodes.%s.%s: accounts %s and %s on different exits share a UUID", n.Name, protocol, prev.Name, a.Name)
+				b.errorf("nodes.%s.protocols.%s: accounts %s and %s on different exits share a UUID", n.Name, protocol, prev.Name, a.Name)
 			}
 			seen[key] = a
 		}

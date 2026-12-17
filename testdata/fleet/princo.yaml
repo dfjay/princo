@@ -9,9 +9,10 @@ princo: v1
 defaults:
   acme_email: admin@example.com
   log: info
-  reality:
-    server_name: www.samsung.com
-  egress: warp
+  protocols:
+    reality:
+      server_name: www.samsung.com
+  exits: { default: warp }
   dns:
     servers:
       quad9: { address: https://dns.quad9.net, resolver: bootstrap }
@@ -29,13 +30,14 @@ nodes:
   de:
     ssh: root@de.example.com
     address: de.example.com
-    reality:
-      short_id: 1a3287df
-      public_key: rTfvDnYUF2iyaHAreWAuNEJ2MipD-PGBiDysUvNJHjM
-    hysteria2:
-      masquerade: https://example.com
-    naive:
-      domain: naive-de.example.com
+    protocols:
+      reality:
+        short_id: 1a3287df
+        public_key: rTfvDnYUF2iyaHAreWAuNEJ2MipD-PGBiDysUvNJHjM
+      hysteria2:
+        masquerade: https://example.com
+      naive:
+        domain: naive-de.example.com
     passthrough:
       example.com: 127.0.0.1:8443
     stats: true
@@ -43,10 +45,11 @@ nodes:
   us:
     ssh: root@203.0.113.7
     address: 203.0.113.7
-    reality:
-      short_id: 2b4398e0
-      public_key: P-R8AofeIpznJ9PWf-FMZm17TspZbFspvXU2zDTRXhk
-    egress: direct
+    protocols:
+      reality:
+        short_id: 2b4398e0
+        public_key: P-R8AofeIpznJ9PWf-FMZm17TspZbFspvXU2zDTRXhk
+    exits: { default: direct }
     log: none
 
   fi:
@@ -54,13 +57,14 @@ nodes:
     address: fi.example.com
     engine: xray
     log: warn
-    reality:
-      short_id: 3c5409f1
-      public_key: x1UdIXGj0boXzk96E0ZBwNxdTvF-YwsK4XGVqVhvfFc
-      transports:
-        tcp: {}
-        xhttp:
-          path: /f7Kq2m
+    protocols:
+      reality:
+        short_id: 3c5409f1
+        public_key: x1UdIXGj0boXzk96E0ZBwNxdTvF-YwsK4XGVqVhvfFc
+        transports:
+          tcp: {}
+          xhttp:
+            path: /f7Kq2m
     warp: { reserved: [12, 34, 56], endpoint: "[2606:4700:d0::a29f:c001]:4500" }
 
   relay:
@@ -68,11 +72,12 @@ nodes:
     address: relay.example.ru
     tags: [domestic]
     ipv6: false
-    reality:
-      server_name: www.ozon.ru
-      short_id: f0447be7
-      public_key: TueZqbh5xK2pH6ajdlAB8E-weA_Z8SUOL_PekPXsrBw
-    egress: de
+    protocols:
+      reality:
+        server_name: www.ozon.ru
+        short_id: f0447be7
+        public_key: TueZqbh5xK2pH6ajdlAB8E-weA_Z8SUOL_PekPXsrBw
+    exits: { default: de }
     # Where de's address is blocked; profiles from it fetch rule sets directly.
     passthrough:
       subs.example.org: 198.51.100.10:443
@@ -88,11 +93,11 @@ client:
   log: error
   groups:
     select:
-      nodes: "!domestic"
-      relay: domestic
+      nodes: "!tag:domestic"
+      relay: tag:domestic
       auto: true
     ru-select:
-      nodes: domestic
+      nodes: tag:domestic
       include_direct: true
       default: direct
       fallback: direct
@@ -118,7 +123,7 @@ subscription:
 
 monitor:
   notify:
-    ops: { type: telegram, via: "!domestic" }
+    ops: { type: telegram, via: "!tag:domestic" }
   reach:
-    - { from: domestic }
+    - { from: tag:domestic }
   interval: 5m

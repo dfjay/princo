@@ -469,6 +469,23 @@ func TestRun_Reach(t *testing.T) {
 }
 
 // A check that is gone, with its node, leaves the state without a word.
+func TestRun_TunnelSeparateFromDirect(t *testing.T) {
+	site := httptest.NewTLSServer(http.NotFoundHandler())
+	defer site.Close()
+	p := site.Listener.Addr().(*net.TCPAddr).Port
+	h := newHarness(t, &Config{Reach: []Target{
+		{Node: "de", Address: "127.0.0.1", Port: p, ServerName: "www.example.com"},
+		{Node: "de", Address: "127.0.0.1", Port: 0, ServerName: "www.example.com", Tunnel: true},
+	}})
+	h.run()
+	sent := h.run()
+	require.Len(t, sent, 1)
+	require.Contains(t, sent[0], "FRP tunnel to de is down")
+	h.m.Config.Reach[1].Port = p
+	h.run()
+	require.Equal(t, []string{"princo node us\n🟢 FRP tunnel to de works again, after 2m"}, h.run())
+}
+
 func TestRun_ForgetsRemovedChecks(t *testing.T) {
 	h := newHarness(t, &Config{Reach: []Target{{Node: "us", Address: "127.0.0.1", Port: 1}}})
 	h.run()

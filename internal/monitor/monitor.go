@@ -34,6 +34,7 @@ const (
 	checkCert   = "certificate/"
 	checkServed = "served/"
 	checkReach  = "reach/"
+	checkTunnel = "frp/"
 )
 
 // Engine is the engine's API; see stats.Client.
@@ -205,7 +206,11 @@ func (m *Monitor) routes(ch Channel, st *state) []route {
 		return []route{{client: m.HTTP}}
 	}
 	down := func(node string) int {
-		if c := st.Checks[checkReach+node]; c != nil && c.Down != (c.Streak > 0) {
+		id := checkReach + node
+		if st.Checks[checkTunnel+node] != nil {
+			id = checkTunnel + node
+		}
+		if c := st.Checks[id]; c != nil && c.Down != (c.Streak > 0) {
 			return 1
 		}
 		return 0
@@ -375,6 +380,9 @@ func (m *Monitor) presented(ctx context.Context, s Served) (*x509.Certificate, e
 // on the way refuses the connection, a name blocked there the handshake.
 func (m *Monitor) checkReach(ctx context.Context, t Target) result {
 	r := result{id: checkReach + t.Node}
+	if t.Tunnel {
+		r.id = checkTunnel + t.Node
+	}
 	addr := net.JoinHostPort(t.Address, strconv.Itoa(t.Port))
 	dialCtx, cancel := context.WithTimeout(ctx, stepTimeout)
 	defer cancel()
@@ -432,6 +440,10 @@ func describe(id string, c *checkState) string {
 		return "🔴 Certificate served as " + name + ": " + c.Detail
 	case strings.HasPrefix(id, checkServed):
 		return "🟢 Certificate served as " + name + " is the one on disk again" + after
+	case strings.HasPrefix(id, checkTunnel) && c.Down:
+		return "🔴 FRP tunnel to " + name + " is down: " + c.Detail
+	case strings.HasPrefix(id, checkTunnel):
+		return "🟢 FRP tunnel to " + name + " works again" + after
 	case c.Down:
 		return "🔴 Can't reach node " + name + ": " + c.Detail
 	default:

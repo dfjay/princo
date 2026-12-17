@@ -57,6 +57,16 @@ func (e *Engine) RenderServer(f *fleet.Fleet, name string) ([]byte, error) {
 	// The monitor's reports come first, their domains unresolved: this
 	// node's DNS may lie about a channel it can't reach.
 	rules := monitorRoutes(n)
+	// Match the reserved relay destination before DNS and the private-IP
+	// guard. Only this one fixed socket is reachable, not arbitrary loopback.
+	for _, t := range n.FRP {
+		if len(t.RelayUsers) > 0 {
+			rules = append(rules, map[string]any{
+				"auth_user": t.RelayUsers, "network": "tcp", "ip_cidr": fleet.RelayIP + "/32", "port": t.ProxyPort,
+				"action": "route", "outbound": "direct", "override_address": "127.0.0.1", "override_port": t.ProxyPort,
+			})
+		}
+	}
 	// Other nodes' reports leave directly: a stalled WARP, or a chain back
 	// to their node, would keep them in.
 	reporters := engine.MonitorAccounts(f, n)
@@ -230,17 +240,22 @@ func serverTLS(f *fleet.Fleet, domain string) map[string]any {
 }
 
 func serverOutbounds(f *fleet.Fleet, n *fleet.Node) []any {
+	hop := func(up *fleet.Node, uuid, tag string) map[string]any {
+		ob := realityOutbound(up, dial(up), uuid, tag)
+		ob["server"], ob["server_port"] = n.HopAddress(up)
+		return ob
+	}
 	var out []any
 	for _, e := range n.Egresses() {
 		switch e.Kind {
 		case fleet.EgressNode:
-			out = append(out, realityOutbound(e.Node, dial(e.Node), e.Chain.UUID, engine.EgressTag(n, e)))
+			out = append(out, hop(e.Node, e.Chain.UUID, engine.EgressTag(n, e)))
 		case fleet.EgressProxy:
 			out = append(out, proxyOutbound(e.Proxy, engine.EgressTag(n, e)))
 		}
 	}
 	for _, up := range n.MonitorVia {
-		out = append(out, realityOutbound(up, dial(up), n.MonitorUUID, engine.MonitorTag(up)))
+		out = append(out, hop(up, n.MonitorUUID, engine.MonitorTag(up)))
 	}
 	direct := map[string]any{"type": "direct", "tag": "direct"}
 	if n.DNS != nil {

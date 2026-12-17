@@ -23,13 +23,13 @@ users:
 `))
 	require.NoError(t, err)
 	require.Equal(t, []SecretUse{
-		{"nodes/a/reality", "nodes.a.reality.private_key", SecretRealityKey},
-		{"shared/hysteria2_obfs", "nodes.a.hysteria2.obfs_password", SecretPassword},
-		{"nodes/b/reality", "nodes.b.reality.private_key", SecretRealityKey},
-		{"shared/hysteria2_obfs", "nodes.b.hysteria2.obfs_password", SecretPassword},
+		{"nodes/a/reality", "nodes.a.protocols.reality.private_key", SecretRealityKey},
+		{"shared/hysteria2_obfs", "nodes.a.protocols.hysteria2.obfs_password", SecretPassword},
+		{"nodes/b/reality", "nodes.b.protocols.reality.private_key", SecretRealityKey},
+		{"shared/hysteria2_obfs", "nodes.b.protocols.hysteria2.obfs_password", SecretPassword},
 		{"nodes/a/warp/private_key", "nodes.a.warp.private_key", SecretExternal},
 		{"nodes/a/warp/ipv4", "nodes.a.warp.ipv4", SecretExternal},
-		{"nodes/b/chain", "nodes.b.egress", SecretUUID},
+		{"nodes/b/chain", "nodes.b.exits.default", SecretUUID},
 		{"users/u", "users.u.uuid", SecretUUID},
 		{"keys/v", "users.v.uuid", SecretUUID},
 	}, Secrets(cfg))

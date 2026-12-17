@@ -1,6 +1,6 @@
 set -eu
 for dir in {{q .Root}}/*; do
-	[ "$dir" = {{q .Keep}} ] || rm -rf "$dir"
+	[ "$dir" = {{q .Keep}} ] || {{with .KeepFRP}}[ "$dir" = {{q .}} ] || {{end}}rm -rf "$dir"
 done
 for dir in {{q .LegoRoot}}/*; do
 	[ "$dir" = {{q .KeepLego}} ] || rm -rf "$dir"

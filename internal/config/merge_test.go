@@ -107,7 +107,8 @@ func TestMerge_NullKeepsEarlierValue(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, []string{"alice"}, cfg.Users.Keys())
-	require.Equal(t, "warp", cfg.Defaults.Egress)
+	x, _ := cfg.Defaults.Exits.Get("default")
+	require.Equal(t, "warp", x.Via)
 }
 
 func TestMerge_ResolvesAliasesPerFile(t *testing.T) {
@@ -140,15 +141,18 @@ nodes:
 	})
 	require.NoError(t, err)
 	require.Equal(t, "new@example.com", cfg.Defaults.ACMEEmail, "a merge key in a later file still overrides")
-	require.Equal(t, "warp", cfg.Defaults.Egress)
+	x, _ := cfg.Defaults.Exits.Get("default")
+	require.Equal(t, "warp", x.Via)
 	fr, _ := cfg.Nodes.Get("fr")
 	require.Equal(t, "sing-box", fr.Engine)
-	require.Equal(t, "direct", fr.Egress)
+	x, _ = fr.Exits.Get("default")
+	require.Equal(t, "direct", x.Via)
 	require.Equal(t, "fr.example.com", fr.Address)
 	us, _ := cfg.Nodes.Get("us")
 	require.Equal(t, "us.example.com", us.Address)
 	require.Equal(t, "xray", us.Engine, "earlier merged mappings win over later ones")
-	require.Equal(t, "warp", us.Egress, "a mapping's own key wins over merged ones")
+	x, _ = us.Exits.Get("default")
+	require.Equal(t, "warp", x.Via, "a mapping's own key wins over merged ones")
 }
 
 func TestMerge_NullSecretWithoutEarlierMapping(t *testing.T) {
@@ -172,6 +176,6 @@ func TestMerge_UserClient(t *testing.T) {
 	c, err := cfg.UserClient("router")
 	require.NoError(t, err)
 	sel, _ := c.Groups.Get("select")
-	require.Equal(t, Group{Nodes: "all", Auto: true}, sel)
+	require.Equal(t, Group{Nodes: NodeSelector{Expr: "all"}, Auto: true}, sel)
 	require.Equal(t, "select", c.Final)
 }

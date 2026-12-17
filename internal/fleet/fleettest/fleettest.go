@@ -67,6 +67,20 @@ client:
 `)
 }
 
+// WithFRP connects relay to de (a chain behind the mux) and us (a
+// client relay); the entry can run either engine.
+func WithFRP(t *testing.T, dir, engine string) *fleet.Fleet {
+	t.Helper()
+	return load(t, dir, `princo: v1
+nodes:
+  relay:
+    engine: `+engine+`
+    tunnels:
+      us: { type: frp, listen_port: 7002, local_port: 17002 }
+      de: { type: frp, listen_port: 7001, local_port: 17001 }
+`)
+}
+
 func load(t *testing.T, dir, overlay string) *fleet.Fleet {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(dir, "princo.yaml"))

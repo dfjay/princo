@@ -34,6 +34,7 @@ func NewRootCommand() *cobra.Command {
 
 	root.AddCommand(newVersionCommand())
 	root.AddCommand(newInitCommand(flags))
+	root.AddCommand(newMigrateCommand(flags))
 	root.AddCommand(newRenderCommand(flags))
 	root.AddCommand(newPlanCommand(flags))
 	root.AddCommand(newSecretCommand(flags))

@@ -81,6 +81,8 @@ type Node struct {
 
 	Egress Egress
 	Exits  []Exit
+	// FRP serves tunnels here; FRPClients initiates them to other nodes.
+	FRP, FRPClients []*Tunnel
 	// Warp is shared by all exits that use it.
 	Warp *Warp
 	// MonitorVia are the nodes this one sends its monitor's reports
@@ -610,8 +612,9 @@ type Group struct {
 	Fallback string
 }
 
-// Selector picks nodes by tag.
+// Selector matches all nodes, an explicit set, or a tag expression.
 type Selector struct {
+	Names  []string
 	All    bool
 	Tag    string
 	Negate bool
@@ -620,6 +623,9 @@ type Selector struct {
 func (s Selector) Matches(n *Node) bool {
 	if s.All {
 		return true
+	}
+	if s.Names != nil {
+		return slices.Contains(s.Names, n.Name)
 	}
 	return n.HasTag(s.Tag) != s.Negate
 }

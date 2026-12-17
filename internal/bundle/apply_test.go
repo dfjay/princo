@@ -321,6 +321,36 @@ func TestApply_StopsAfterRestart(t *testing.T) {
 	require.Equal(t, "systemctl restart princo.service", h.calls[len(h.calls)-1])
 }
 
+func TestApply_RetireService(t *testing.T) {
+	h := newFakeHost(t)
+	with := node("{}", "")
+	const file = systemdDir + "tunnel.service"
+	with.Files = append(with.Files, File{Path: file, Mode: 0o644, Data: []byte("[Service]")})
+	with.Units = append(with.Units, Unit{Name: "tunnel.service", Files: []string{file}})
+	_, err := h.Apply(t.Context(), with)
+	require.NoError(t, err)
+	h.calls = nil
+	h.fail["systemctl restart princo.service"] = 1
+	_, err = h.Apply(t.Context(), node("changed", ""))
+	require.Error(t, err)
+	require.Equal(t, "systemctl disable --now --quiet tunnel.service", h.calls[0])
+	require.Contains(t, h.calls, "systemctl enable --now --quiet tunnel.service")
+	require.True(t, h.exists(file))
+
+	h.calls = nil
+	_, err = h.Apply(t.Context(), node("{}", ""))
+	require.NoError(t, err)
+	require.Contains(t, h.calls, "systemctl disable --now --quiet tunnel.service")
+	require.False(t, h.exists(file))
+
+	h.calls = nil
+	h.fail["systemctl is-active --quiet tunnel.service"] = 1
+	_, err = h.Apply(t.Context(), with)
+	require.Error(t, err)
+	require.Contains(t, h.calls, "systemctl disable --now --quiet tunnel.service")
+	require.False(t, h.exists(file))
+}
+
 func TestApply_Cancelled(t *testing.T) {
 	h := newFakeHost(t)
 	_, err := h.Apply(t.Context(), node(`{"a":1}`, ""))

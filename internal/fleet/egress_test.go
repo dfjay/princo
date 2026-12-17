@@ -158,7 +158,7 @@ func TestRealityExitUUIDSpellings(t *testing.T) {
 	} {
 		src := strings.Replace(exitConfig, "uuid: other", "uuid: '"+spelling+"'", 1)
 		_, err := build(t, src, conventionalSecrets())
-		require.ErrorContains(t, err, "nodes.a.reality: accounts u.us and v on different exits share a UUID")
+		require.ErrorContains(t, err, "nodes.a.protocols.reality: accounts u.us and v on different exits share a UUID")
 		require.NotContains(t, err.Error(), spelling)
 	}
 }
@@ -239,7 +239,7 @@ users:
 	require.NoError(t, err, "Hysteria2 compares exact passwords")
 	values["users"] = map[string]any{"bob": password}
 	_, err = build(t, src, values)
-	require.ErrorContains(t, err, "nodes.edge.hysteria2: accounts alice.paid and bob on different exits")
+	require.ErrorContains(t, err, "nodes.edge.protocols.hysteria2: accounts alice.paid and bob on different exits")
 	require.NotContains(t, err.Error(), password)
 }
 
@@ -251,7 +251,7 @@ func TestNamedChainCredentials(t *testing.T) {
 	_, err := build(t, cfg, values)
 	require.NoError(t, err, "non-UUID identities are case sensitive")
 	for _, tc := range []struct{ id, want string }{
-		{"", "nodes.a.exits.paid.egress: is empty"},
+		{"", "nodes.a.exits.paid.via: is empty"},
 		{"chain-a", "accounts chain:a and chain:a:us on different exits share a UUID"},
 		{"uuid-u", "accounts u and chain:a:us on different exits share a UUID"},
 	} {
@@ -294,10 +294,10 @@ users:
 		{"b:via", `"b:"`, `node b has no exit ""`},
 		{"b:via", "b:via:extra", "has no exit"},
 		{"b:via", "a:end", "can't chain to itself"},
-		{"a:end", "a:hop", "nodes.a.exits.hop.egress: chain loops back to a:hop"},
+		{"a:end", "a:hop", "nodes.a.exits.hop.via: chain loops back to a:hop"},
 		{"egress: c,", "egress: a:hop,", "chain loops back to b:via"},
-		{"b:via, users: [u]", "b:via, users: all", "nodes.a.exits.hop.egress: user v is not allowed on upstream exit a:end"},
-		{"v: { nodes: [a] }", "v: { nodes: [a, c] }", "nodes.c.egress: user v is not allowed on upstream exit a:end"},
+		{"b:via, users: [u]", "b:via, users: all", "nodes.a.exits.hop.via: user v is not allowed on upstream exit a:end"},
+		{"v: { nodes: [a] }", "v: { nodes: [a, c] }", "nodes.c.exits.default: user v is not allowed on upstream exit a:end"},
 	} {
 		t.Run(tc.replacement, func(t *testing.T) {
 			cfg, err := config.Parse([]byte(strings.Replace(src, tc.old, tc.replacement, 1)))

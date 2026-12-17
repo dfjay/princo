@@ -55,7 +55,7 @@ secrets:
 
 	_, stderr, err := princo("secret", "gen")
 	require.NoError(t, err)
-	require.Contains(t, stderr, "nodes.fr.reality.public_key: updated in princo.yaml")
+	require.Contains(t, stderr, "nodes.fr.protocols.reality.public_key: updated in princo.yaml")
 	require.FileExists(t, filepath.Join(priv, "nodes.age"))
 	require.FileExists(t, filepath.Join(priv, "secrets.age"))
 	require.NoFileExists(t, filepath.Join(filepath.Dir(pub), "secrets.age"))
@@ -174,7 +174,7 @@ func TestSecretGen_RefusesPublicKeyFromMergeKey(t *testing.T) {
 	cmd.SetOut(new(bytes.Buffer))
 	cmd.SetErr(new(bytes.Buffer))
 	cmd.SetArgs([]string{"--config", pub, "--config", private, "--key", keyPath, "secret", "gen", "nodes/fr/reality"})
-	require.ErrorContains(t, cmd.Execute(), "nodes.fr.reality.public_key: can't set it where its value comes from")
+	require.ErrorContains(t, cmd.Execute(), "nodes.fr.protocols.reality.public_key: can't set it where its value comes from")
 
 	for path, want := range map[string]string{pub: base, private: over} {
 		data, err := os.ReadFile(path)

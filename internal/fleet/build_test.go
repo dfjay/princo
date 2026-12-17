@@ -122,8 +122,8 @@ subscription: { node: zz }
 		"chain loops back",
 		`nodes.b.rules[0]: match "geosite": want kind:value`,
 		`nodes.b.rules[1].action: want one of direct, reject, sniff, got "drop"`,
-		"nodes.c.naive: domain is required",
-		"nodes.b.egress: resolve !secret nodes/b/chain",
+		"nodes.c.protocols.naive: domain is required",
+		"nodes.b.exits.default: resolve !secret nodes/b/chain",
 		`users.u.nodes: unknown node "nope"`,
 		`client.groups.g.fallback: want direct or another group, got "missing"`,
 		`client.rules[0].via: unknown group "other"`,
@@ -289,21 +289,21 @@ monitor:
     ops: { type: telegram, via: only-xhttp }
 `, map[string]any{})
 	for _, want := range []string{
-		"nodes.a.reality.transports.xhttp: engine sing-box doesn't serve it",
-		"nodes.b.reality.transports: engine sing-box serves one transport at a time",
-		"nodes.c.reality.transports: engine xray serves one transport at a time, or tcp with xhttp",
-		`nodes.d.reality.transports.grpc.service_name: want a name such as a1b2c3 (letters, digits, ., _, ~, -), got ""`,
-		`nodes.d.reality.transports.xhttp.path: want a path such as /a1b2c3`,
-		`nodes.d.reality.transports.xhttp.mode: want one of auto, packet-up, stream-up, stream-one, got "fast"`,
-		"nodes.d.reality.transports: engine xray serves one transport at a time, or tcp with xhttp",
-		"nodes.e.reality.transports: enable at least one transport (tcp, grpc, xhttp)",
-		"nodes.g.egress: engine sing-box can't connect to chain upstream f, which serves reality over xhttp alone",
+		"nodes.a.protocols.reality.transports.xhttp: engine sing-box doesn't serve it",
+		"nodes.b.protocols.reality.transports: engine sing-box serves one transport at a time",
+		"nodes.c.protocols.reality.transports: engine xray serves one transport at a time, or tcp with xhttp",
+		`nodes.d.protocols.reality.transports.grpc.service_name: want a name such as a1b2c3 (letters, digits, ., _, ~, -), got ""`,
+		`nodes.d.protocols.reality.transports.xhttp.path: want a path such as /a1b2c3`,
+		`nodes.d.protocols.reality.transports.xhttp.mode: want one of auto, packet-up, stream-up, stream-one, got "fast"`,
+		"nodes.d.protocols.reality.transports: engine xray serves one transport at a time, or tcp with xhttp",
+		"nodes.e.protocols.reality.transports: enable at least one transport (tcp, grpc, xhttp)",
+		"nodes.g.exits.default: engine sing-box can't connect to chain upstream f, which serves reality over xhttp alone",
 		"client.groups.proxy.relay: no node with reality over a transport the profiles speak matches only-xhttp",
 		"monitor.notify.ops.via: engine sing-box of node g speaks no reality transport of the nodes it selects",
 	} {
 		require.ErrorContains(t, err, want)
 	}
-	require.NotContains(t, err.Error(), "nodes.f.reality.transports", "xray serves XHTTP alone too")
+	require.NotContains(t, err.Error(), "nodes.f.protocols.reality.transports", "xray serves XHTTP alone too")
 	require.NotContains(t, err.Error(), "upstream e", "a node without transports is reported once")
 }
 
@@ -326,8 +326,8 @@ nodes:
 users:
   u: {}
 `, map[string]any{})
-	require.ErrorContains(t, err, "nodes.a.egress: engine sing-box can't connect to chain upstream b")
-	require.ErrorContains(t, err, "nodes.a.egress: chain loops back to a")
+	require.ErrorContains(t, err, "nodes.a.exits.default: engine sing-box can't connect to chain upstream b")
+	require.ErrorContains(t, err, "nodes.a.exits.default: chain loops back to a")
 }
 
 func TestBuild_UnusableGroups(t *testing.T) {
@@ -533,11 +533,11 @@ nodes:
   e: { address: 203.0.113.9, hysteria2: { masquerade: https://example.com } }
 `, conventionalSecrets())
 	for _, want := range []string{
-		"nodes.a.hysteria2.masquerade: has no effect with obfs",
-		`nodes.b.hysteria2.obfs: want none, salamander or gecko, got "brutal"`,
-		"nodes.c.hysteria2.obfs_password: needs obfs",
-		"nodes.d.hysteria2: masquerade is required",
-		"nodes.e.hysteria2: needs address to be a domain",
+		"nodes.a.protocols.hysteria2.masquerade: has no effect with obfs",
+		`nodes.b.protocols.hysteria2.obfs: want none, salamander or gecko, got "brutal"`,
+		"nodes.c.protocols.hysteria2.obfs_password: needs obfs",
+		"nodes.d.protocols.hysteria2: masquerade is required",
+		"nodes.e.protocols.hysteria2: needs address to be a domain",
 	} {
 		require.ErrorContains(t, err, want)
 	}
@@ -625,7 +625,7 @@ users:
   u: {}
 `, conventionalSecrets())
 	for _, want := range []string{
-		"nodes.b.hysteria2: engine xray doesn't serve it",
+		"nodes.b.protocols.hysteria2: engine xray doesn't serve it",
 		"nodes.b.dns.servers.dot: xray has no DNS over TLS",
 		"nodes.b.rules[0]: xray doesn't route ICMP",
 		"nodes.b.dns.rules[0].server: required",
@@ -687,7 +687,7 @@ client:
 	require.False(t, f.Client.Groups[0].Relay.Matches(a))
 
 	_, err = build(t, src(`"!"`), conventionalSecrets())
-	require.ErrorContains(t, err, `client.groups.proxy.relay: want <tag>, !<tag> or all, got "!"`)
+	require.ErrorContains(t, err, `client.groups.proxy.relay: want tag:<name>, !tag:<name>, all or a list of nodes, got "!"`)
 	_, err = build(t, src("nowhere"), conventionalSecrets())
 	require.ErrorContains(t, err, "client.groups.proxy.relay: no node with reality over a transport the profiles speak matches nowhere")
 
@@ -841,7 +841,7 @@ func TestBuild_RealityTarget(t *testing.T) {
 
 	for _, bad := range []string{"127.0.0.1", "127.0.0.1:0", "127.0.0.1:99999", ":8443", "bad_host:443"} {
 		_, err = build(t, node(", target: \""+bad+"\"", ""), conventionalSecrets())
-		require.ErrorContains(t, err, `nodes.a.reality.target: want host:port, e.g. 127.0.0.1:8443, got "`+bad+`"`)
+		require.ErrorContains(t, err, `nodes.a.protocols.reality.target: want host:port, e.g. 127.0.0.1:8443, got "`+bad+`"`)
 	}
 	label := strings.Repeat("a", 63)
 	edge := strings.Join([]string{label, label, label, strings.Repeat("a", 61)}, ".") // 253 characters
@@ -849,7 +849,7 @@ func TestBuild_RealityTarget(t *testing.T) {
 	require.NoError(t, err, "DNS allows 253 characters")
 	long := strings.Join([]string{label, label, label, label}, ".") // 255 characters
 	_, err = build(t, node(", target: \""+long+":443\"", ""), conventionalSecrets())
-	require.ErrorContains(t, err, "nodes.a.reality.target: want host:port", "longer than DNS allows")
+	require.ErrorContains(t, err, "nodes.a.protocols.reality.target: want host:port", "longer than DNS allows")
 }
 
 func TestBuild_RealityTargetLoopsBack(t *testing.T) {
@@ -864,7 +864,7 @@ func TestBuild_RealityTargetLoopsBack(t *testing.T) {
 		"a.example.com:443": mux,
 	} {
 		_, err := build(t, "nodes:\n  a:\n    address: a.example.com\n    reality: { server_name: s.example.com, short_id: \"1\", public_key: p, target: \""+target+"\" }\n"+extra, conventionalSecrets())
-		require.ErrorContains(t, err, "nodes.a.reality.target: "+target+" is the node's own Reality listener", target)
+		require.ErrorContains(t, err, "nodes.a.protocols.reality.target: "+target+" is the node's own Reality listener", target)
 	}
 	for target, extra := range map[string]string{
 		"127.0.0.1:8444":    "",
@@ -883,7 +883,7 @@ func TestBuild_RealityNameTakenByMux(t *testing.T) {
 		"the subscription site; give one of them another name":                  "subscription: { node: a, domains: [s.example.com] }\n",
 	} {
 		_, err := build(t, "nodes:\n  a:\n    address: a.example.com\n    reality: { server_name: s.example.com, short_id: \"1\", public_key: p }\n"+extra, conventionalSecrets())
-		require.ErrorContains(t, err, "nodes.a.reality.server_name: the multiplexer sends s.example.com to "+taken, taken)
+		require.ErrorContains(t, err, "nodes.a.protocols.reality.server_name: the multiplexer sends s.example.com to "+taken, taken)
 	}
 
 	_, err := build(t, `
@@ -904,7 +904,7 @@ func TestBuild_SubscriptionDomains(t *testing.T) {
 	require.Equal(t, "new.example.com", f.Subscription.Domain())
 
 	_, err = build(t, node+"subscription: { node: a, domains: [new.example.com, S.example.com] }\n", conventionalSecrets())
-	require.ErrorContains(t, err, "nodes.a.reality.server_name: the multiplexer sends s.example.com to the subscription site", "every domain takes its name in the multiplexer")
+	require.ErrorContains(t, err, "nodes.a.protocols.reality.server_name: the multiplexer sends s.example.com to the subscription site", "every domain takes its name in the multiplexer")
 
 	_, err = build(t, node+"subscription: { node: a }\n", conventionalSecrets())
 	require.ErrorContains(t, err, "subscription.domains: required")
@@ -928,7 +928,7 @@ func TestBuild_SubscriptionDomains(t *testing.T) {
 	// Nor to the site and to Naive, though the two may share a certificate.
 	_, err = build(t, node+"    naive: { domain: Shop.example.com }\n"+
 		"subscription: { node: a, domains: [shop.example.com] }\n", conventionalSecrets())
-	require.ErrorContains(t, err, "subscription.domains[0]: shop.example.com: nodes.a.naive.domain takes it to Naive; give one of them another name")
+	require.ErrorContains(t, err, "subscription.domains[0]: shop.example.com: nodes.a.protocols.naive.domain takes it to Naive; give one of them another name")
 }
 
 // Profiles get their rule sets from the site, as its domain is reached,

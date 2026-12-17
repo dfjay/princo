@@ -736,6 +736,41 @@ in
       }
 
       {
+        systemd.services = lib.listToAttrs (
+          map (s: {
+            name = "princo-${s.name}";
+            value = {
+              description = "princo reverse tunnel (${s.name})";
+              wantedBy = [ "multi-user.target" ];
+              requires = [ "princo-render.service" ];
+              partOf = [ "princo-render.service" ];
+              wants = [ "network-online.target" ];
+              after = [
+                "network-online.target"
+                "princo-render.service"
+              ];
+              serviceConfig = {
+                DynamicUser = true;
+                LoadCredential = map (f: "${f}:${outDir}/${f}") s.files;
+                ExecStart = "${pkgs.coreutils}/bin/env -C %d ${cfg.enginePkgs.frp}/bin/${s.binary} -c ${s.config}";
+                Restart = "always";
+                RestartSec = "10s";
+                CapabilityBoundingSet = "";
+                ProtectSystem = "strict";
+                ProtectHome = true;
+                PrivateDevices = true;
+                RestrictAddressFamilies = [
+                  "AF_INET"
+                  "AF_INET6"
+                  "AF_UNIX"
+                ];
+              };
+            };
+          }) (plan.frp or [ ])
+        );
+      }
+
+      {
         systemd.services =
           # nginx answers the challenges of the HTTP-01 certificates; those
           # the site serves wait for it already.

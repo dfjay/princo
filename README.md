@@ -27,6 +27,9 @@ Keep credentials in encrypted age or sops files, separate from your fleet config
 - **Choose where traffic exits.** Route directly, through Cloudflare WARP, another
   node or an HTTP(S) or SOCKS5 proxy. Offer [several exits](docs/config.md#exits)
   on the same node without sharing proxy credentials.
+- **Reverse a server connection.** Let an exit node initiate an
+  [FRP tunnel](docs/config.md#tunnels) to the entry, as in the
+  [two-node example](examples/tunnels/princo.yaml).
 - **Give each user one subscription.** Publish share links, a sing-box profile
   and a page with QR codes.
 - **Inspect before deploying.** Render configs locally and inspect a node's
@@ -97,11 +100,12 @@ defaults:
 nodes:
   nl:
     address: nl.example.com
-    reality:
-      server_name: www.microsoft.com
-      short_id: 2fb419ae          # random
-      public_key: UWXdEC6a...     # the generated key pair's public half
-    hysteria2: {}
+    protocols:
+      reality:
+        server_name: www.microsoft.com
+        short_id: 2fb419ae          # random
+        public_key: UWXdEC6a...     # the generated key pair's public half
+      hysteria2: {}
 
 users:
   alice: {}
@@ -119,7 +123,7 @@ subscription:
   domains: [subs.example.com]
 ```
 
-Set your domains and ACME email in `princo.yaml`. The `reality.server_name`
+Set your domains and ACME email in `princo.yaml`. The `protocols.reality.server_name`
 is an existing HTTPS site reachable from your server; it does not need to be
 a domain you own.
 
@@ -165,6 +169,7 @@ updated server configs and subscriptions.
 | Task | Command |
 | --- | --- |
 | Inspect host requirements without decrypting secrets | `princo plan --node nl` |
+| Preview an [updated v1 config](docs/config.md#upgrading-an-existing-v1-file) without editing it | `princo migrate` |
 | Print a server config | `princo render --node nl` |
 | Write all runtime files, including the subscription site | `princo render --node nl --out ./out` |
 | Print a sing-box client profile | `princo render --user alice` |

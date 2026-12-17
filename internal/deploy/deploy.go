@@ -189,6 +189,11 @@ func Build(p *host.Plan, files, ruleSets map[string][]byte, earlier Earlier) (*b
 		slices.Reverse(units)
 	}
 	b.Units = append(units, retired...)
+	for _, s := range p.FRP {
+		if err := addFRP(b, s, files); err != nil {
+			return nil, err
+		}
+	}
 	// Last: it checks what the units before it run.
 	if p.Monitor != nil {
 		if err := addMonitor(b, p); err != nil {

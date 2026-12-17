@@ -20,6 +20,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/dfjay/princo/internal/bundle"
+	"github.com/dfjay/princo/internal/fleet"
+	"github.com/dfjay/princo/internal/fleet/fleettest"
+	"github.com/dfjay/princo/internal/host"
 )
 
 // fakeRemote answers probe.sh with probe and records what else runs.
@@ -348,6 +351,46 @@ func tarGzOf(t *testing.T, files ...string) []byte {
 	require.NoError(t, w.Close())
 	require.NoError(t, gz.Close())
 	return buf.Bytes()
+}
+
+func TestDeploy_FRP(t *testing.T) {
+	f := fleettest.WithFRP(t, fixture, fleet.SingBox)
+	p, err := host.NewPlan(f, "relay", func(s string) (string, int) { return "sops:test.yaml#" + s, 0 })
+	require.NoError(t, err)
+	files, err := host.Files(f, "relay")
+	require.NoError(t, err)
+	_, _, sets := plan(t, "relay")
+	archive := tarGzOf(t, "frp/frps", "frp/frpc", "frp/LICENSE")
+	old := frp
+	t.Cleanup(func() { frp = old })
+	sum := sha256.Sum256(archive)
+	frp.release.SHA256 = map[string]string{"amd64": hex.EncodeToString(sum[:])}
+	r := &fakeRemote{t: t, probe: "arch amd64\nengine\nprinco 0.2.0\nmonitor\n"}
+	d, _ := newDeployer(r, "0.2.0")
+	d.Fetch = func(_ context.Context, url string) ([]byte, error) {
+		require.Contains(t, url, "linux_amd64.tar.gz")
+		return archive, nil
+	}
+	require.NoError(t, d.Deploy(t.Context(), p, files, sets))
+	require.Equal(t, map[string]string{"frps": "frp/frps", "frpc": "frp/frpc"}, untar(t, r.release))
+	b := r.bundles[0]
+	require.Contains(t, unitNames(b), "princo-frps-de.service")
+	require.Contains(t, unitNames(b), "princo-frps-us.service")
+	for _, u := range b.Units {
+		if u.Name == "princo-frps-us.service" {
+			require.Equal(t, []string{"/usr/bin/env", "-C", FilesDir, frp.bin(), "verify", "-c", "frps-us.json"}, u.Check)
+			require.Contains(t, u.Files, FilesDir+"/frps-us.key")
+		}
+	}
+	for _, f := range b.Files {
+		if strings.HasPrefix(f.Path, FilesDir+"/frps-") {
+			require.EqualValues(t, 0o600, f.Mode)
+		}
+	}
+	unit := string(file(t, b, "/etc/systemd/system/princo-frps-us.service"))
+	require.Contains(t, unit, "LoadCredential=frps-us.key:"+FilesDir+"/frps-us.key")
+	require.Contains(t, unit, "-C %d "+frp.bin())
+	require.Equal(t, []string{"443/tcp", "7001/tcp", "7002/tcp"}, ports(p))
 }
 
 func TestDeploy_InstallsEngine(t *testing.T) {
