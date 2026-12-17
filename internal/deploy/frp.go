@@ -8,7 +8,7 @@ import (
 	"github.com/dfjay/princo/internal/host"
 )
 
-var frp = engineSpec{
+var frp = pinnedRelease{
 	version: "0.72.1",
 	release: release{
 		URL: "https://github.com/fatedier/frp/releases/download/v{version}/frp_{version}_linux_{arch}.tar.gz",

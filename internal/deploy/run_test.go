@@ -250,19 +250,14 @@ func TestCleanup(t *testing.T) {
 	for _, dir := range []string{"sing-box-1.0.0", "sing-box-1.1.0"} {
 		require.NoError(t, os.Mkdir(filepath.Join(root, dir), 0o755))
 	}
-	// The timer stays: its unit file is there. The monitor's is gone, and
-	// its state goes with it.
+	// The bundle retires the timer; cleanup removes its state.
 	units := t.TempDir()
 	state := filepath.Join(units, "monitor-state.json")
-	require.NoError(t, os.WriteFile(filepath.Join(units, "princo-lego.timer"), nil, 0o644))
 	require.NoError(t, os.WriteFile(state, []byte("{}"), 0o600))
-	systemctl := filepath.Join(units, "systemctl.log")
-	t.Setenv("SYSTEMCTL_LOG", systemctl)
 	p, _, _ := plan(t, "us")
 	script, err := execute("cleanup.sh", map[string]any{
 		"Root": root, "Keep": filepath.Join(root, "sing-box-1.1.0"),
 		"LegoRoot": filepath.Join(root, "lego"), "KeepLego": "",
-		"LegoTimer":    filepath.Join(units, "princo-lego.timer"),
 		"MonitorTimer": filepath.Join(units, "princo-monitor.timer"), "MonitorState": state, "StateDir": units,
 		"Ports": ports(p),
 	})
@@ -281,9 +276,6 @@ func TestCleanup(t *testing.T) {
 	require.Len(t, entries, 1)
 	require.Equal(t, "sing-box-1.1.0", entries[0].Name())
 	require.NoFileExists(t, state)
-	calls, err := os.ReadFile(systemctl)
-	require.NoError(t, err)
-	require.Equal(t, "disable --now --quiet princo-monitor.timer\nstop --quiet princo-monitor.service\n", string(calls))
 }
 
 // runUFW runs script against an active ufw with rules, and returns the
@@ -297,8 +289,7 @@ func runUFW(t *testing.T, script, rules string) []string {
 		"getent":     "exit 0",
 		"flock":      `shift; "$@"`,
 		// Never the machine's own units.
-		"systemctl": `echo "$*" >>"${SYSTEMCTL_LOG:-/dev/null}"`,
-		"ufw":       `if [ "$1" = status ]; then printf 'Status: active\n\n%s' "$RULES"; else echo "$*" >>"$LOG"; fi`,
+		"ufw": `if [ "$1" = status ]; then printf 'Status: active\n\n%s' "$RULES"; else echo "$*" >>"$LOG"; fi`,
 	}
 	for name, body := range fake {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755))
@@ -317,10 +308,17 @@ func runUFW(t *testing.T, script, rules string) []string {
 func withRelease(t *testing.T, name, url string, data []byte) {
 	t.Helper()
 	sum := sha256.Sum256(data)
+	sums := map[string]string{"amd64": hex.EncodeToString(sum[:])}
+	if name == "frp" {
+		old := frp
+		t.Cleanup(func() { frp = old })
+		frp.release.URL, frp.release.SHA256 = url, sums
+		return
+	}
 	old := engines[name]
 	e := old
 	e.release.URL = url
-	e.release.SHA256 = map[string]string{"amd64": hex.EncodeToString(sum[:])}
+	e.release.SHA256 = sums
 	engines[name] = e
 	t.Cleanup(func() { engines[name] = old })
 }
@@ -363,10 +361,7 @@ func TestDeploy_FRP(t *testing.T) {
 	require.NoError(t, err)
 	_, _, sets := plan(t, "relay")
 	archive := tarGzOf(t, "frp/frps", "frp/frpc", "frp/LICENSE")
-	old := frp
-	t.Cleanup(func() { frp = old })
-	sum := sha256.Sum256(archive)
-	frp.release.SHA256 = map[string]string{"amd64": hex.EncodeToString(sum[:])}
+	withRelease(t, "frp", frp.release.URL, archive)
 	r := &fakeRemote{t: t, probe: "arch amd64\nengine\nprinco 0.2.0\nformat 2\n"}
 	d, _ := newDeployer(r, "0.2.0")
 	d.Fetch = func(_ context.Context, url string) ([]byte, error) {

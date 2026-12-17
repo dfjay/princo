@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os/exec"
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -44,6 +45,22 @@ func systemdStatus(ctx context.Context, name string) (serviceStatus, error) {
 		enabled: enabled == "enabled" || enabled == "enabled-runtime",
 		runtime: enabled == "enabled-runtime",
 	}, nil
+}
+
+func (h *Host) disable(ctx context.Context, u Unit, runtime bool) error {
+	args := []string{"disable", "--now", "--quiet"}
+	if runtime {
+		args = append(args, "--runtime")
+	}
+	if err := h.Run(ctx, "systemctl", append(args, u.Name)...); err != nil {
+		return err
+	}
+	// Stopping a timer leaves its in-flight job running. Only touch a
+	// companion service whose definition the bundle also manages.
+	if base, ok := strings.CutSuffix(u.Name, ".timer"); ok && slices.Contains(u.Files, systemdDir+base+".service") {
+		return h.Run(ctx, "systemctl", "stop", "--quiet", base+".service")
+	}
+	return nil
 }
 
 func (h *Host) restoreServices(ctx context.Context, services []retiredService, failed map[string]bool) error {

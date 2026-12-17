@@ -87,16 +87,16 @@ func (d *Deployer) deploy(ctx context.Context, p *host.Plan, files, ruleSets map
 			return err
 		}
 	}
-	if err := d.installEngine(ctx, f.arch, f.engine, e); err != nil {
+	if err := d.installPinned(ctx, f.arch, f.engine, e.pinnedRelease); err != nil {
 		return err
 	}
 	if len(p.FRP) > 0 {
-		if err := d.installEngine(ctx, f.arch, f.frp, frp); err != nil {
+		if err := d.installPinned(ctx, f.arch, f.frp, frp); err != nil {
 			return err
 		}
 	}
 	if len(certificates(p, fleet.CertDNS)) > 0 {
-		if err := d.installLego(ctx, f); err != nil {
+		if err := d.installPinned(ctx, f.arch, f.lego, lego); err != nil {
 			return err
 		}
 	}
@@ -175,7 +175,7 @@ func (d *Deployer) probe(ctx context.Context, p *host.Plan) (facts, error) {
 		"Engine":       engines[p.Engine].bin(),
 		"FRP":          frp.dir(),
 		"Certificates": certificates(p, fleet.CertHTTP, fleet.CertDNS),
-		"Lego":         legoBin(),
+		"Lego":         lego.bin(),
 		"CertDir":      engine.CertDir,
 		"StateFile":    bundle.StateFile,
 		"StreamConf":   StreamConf,
@@ -319,7 +319,7 @@ func (d *Deployer) cleanup(ctx context.Context, p *host.Plan, e engineSpec) erro
 	}
 	keepLego := ""
 	if len(certificates(p, fleet.CertDNS)) > 0 {
-		keepLego = legoDir()
+		keepLego = lego.dir()
 	}
 	script, err := execute("cleanup.sh", map[string]any{
 		"Root":         engineRoot,
@@ -327,7 +327,6 @@ func (d *Deployer) cleanup(ctx context.Context, p *host.Plan, e engineSpec) erro
 		"KeepFRP":      keepFRP,
 		"LegoRoot":     legoRoot,
 		"KeepLego":     keepLego,
-		"LegoTimer":    LegoTimer,
 		"MonitorTimer": MonitorTimer,
 		"MonitorState": MonitorState,
 		"StateDir":     bundle.StateDir,
@@ -366,8 +365,8 @@ rm -rf "$dir"
 mv "$tmp" "$dir"
 `
 
-// installEngine puts the engine's release on the host, unless it has it.
-func (d *Deployer) installEngine(ctx context.Context, arch string, installed bool, e engineSpec) error {
+// installPinned puts a verified release on the host, unless it has it.
+func (d *Deployer) installPinned(ctx context.Context, arch string, installed bool, e pinnedRelease) error {
 	if installed {
 		return nil
 	}

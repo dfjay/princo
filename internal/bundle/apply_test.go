@@ -401,6 +401,36 @@ func TestRetireSaveFailureAndStaleState(t *testing.T) {
 	require.True(t, h.exists(file))
 }
 
+func TestRetireTimer(t *testing.T) {
+	h := newFakeHost(t)
+	b := node("old", "")
+	files := []string{systemdDir + "job.timer", systemdDir + "job.service"}
+	for _, file := range files {
+		b.Files = append(b.Files, File{Path: file, Mode: 0o644, Data: []byte("old")})
+	}
+	b.Units = append(b.Units, Unit{Name: "job.timer", Files: files})
+	_, err := h.Apply(t.Context(), b)
+	require.NoError(t, err)
+	h.calls = nil
+	h.status = func(context.Context, string) (serviceStatus, error) {
+		return serviceStatus{active: true, enabled: true, runtime: true}, nil
+	}
+	h.fail["systemctl stop --quiet job.service"] = 1
+	_, err = h.Apply(t.Context(), node("new", ""))
+	require.ErrorContains(t, err, "stop --quiet job.service")
+	require.Equal(t, []string{
+		"systemctl disable --now --quiet --runtime job.timer",
+		"systemctl stop --quiet job.service",
+		"systemctl enable --quiet --runtime job.timer",
+		"systemctl start job.timer",
+	}, h.calls)
+	_, err = h.Apply(t.Context(), node("new", ""))
+	require.NoError(t, err)
+	for _, file := range files {
+		require.False(t, h.exists(file))
+	}
+}
+
 func TestRetireRestoresOnlyPriorState(t *testing.T) {
 	for _, prior := range []serviceStatus{{}, {enabled: true}, {active: true}, {active: true, enabled: true}} {
 		h := hostWithTunnel(t)

@@ -87,9 +87,8 @@ func groupID(name string) (int, error) {
 type state struct {
 	Node  string   `json:"node"`
 	Files []string `json:"files"`
-	// Services the bundle enabled from its own unit files, not e.g. nginx.
-	Services     []string            `json:"services,omitempty"`
-	ServiceFiles map[string][]string `json:"service_files,omitempty"`
+	// Only units installed and enabled by this bundle, not e.g. nginx.
+	Units []Unit `json:"units,omitempty"`
 }
 
 // entry is a regular file's content and attributes, or its absence.
@@ -175,11 +174,7 @@ func (h *Host) Apply(ctx context.Context, b *Bundle) ([]Change, error) {
 			return nil, errors.Join(err, undo(nil, nil))
 		}
 		retired = append(retired, retiredService{u, status})
-		args := []string{"disable", "--now", "--quiet"}
-		if status.runtime {
-			args = append(args, "--runtime")
-		}
-		if err := h.Run(ctx, "systemctl", append(args, u.Name)...); err != nil {
+		if err := h.disable(ctx, u, status.runtime); err != nil {
 			return nil, errors.Join(err, undo(nil, nil))
 		}
 	}
@@ -200,7 +195,7 @@ func (h *Host) Apply(ctx context.Context, b *Bundle) ([]Change, error) {
 	if err != nil {
 		for _, u := range b.Units {
 			if created[systemdDir+u.Name] {
-				err = errors.Join(err, h.Run(rollback, "systemctl", "disable", "--now", "--quiet", u.Name))
+				err = errors.Join(err, h.disable(rollback, u, false))
 			}
 		}
 		if rerr := undo(p.files, changed); rerr != nil {
@@ -268,8 +263,8 @@ func (h *Host) prepare(b *Bundle) (*prepared, error) {
 	if b.Partial {
 		return p, nil
 	}
-	for _, name := range st.Services {
-		file := systemdDir + name
+	for _, u := range st.Units {
+		file := systemdDir + u.Name
 		if wanted[file] {
 			continue
 		}
@@ -279,11 +274,7 @@ func (h *Host) prepare(b *Bundle) (*prepared, error) {
 		} else if err != nil {
 			return nil, err
 		}
-		files := st.ServiceFiles[name]
-		if len(files) == 0 {
-			files = []string{file}
-		}
-		p.retire = append(p.retire, Unit{Name: name, Files: files})
+		p.retire = append(p.retire, u)
 	}
 	for _, f := range st.Files {
 		if wanted[f] {
@@ -542,14 +533,13 @@ func (h *Host) loadState() (state, error) {
 }
 
 func (h *Host) saveState(b *Bundle) error {
-	st := state{Node: b.Node, Files: make([]string, len(b.Files)), ServiceFiles: map[string][]string{}}
+	st := state{Node: b.Node, Files: make([]string, len(b.Files))}
 	for i, f := range b.Files {
 		st.Files[i] = f.Path
 	}
 	for _, u := range b.Units {
-		if strings.HasSuffix(u.Name, ".service") && slices.Contains(u.Files, systemdDir+u.Name) {
-			st.Services = append(st.Services, u.Name)
-			st.ServiceFiles[u.Name] = u.Files
+		if slices.Contains(u.Files, systemdDir+u.Name) {
+			st.Units = append(st.Units, Unit{Name: u.Name, Files: u.Files})
 		}
 	}
 	data, err := json.Marshal(st)

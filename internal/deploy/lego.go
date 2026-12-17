@@ -1,9 +1,6 @@
 package deploy
 
 import (
-	"bytes"
-	"context"
-	"fmt"
 	"path"
 
 	"github.com/dfjay/princo/internal/bundle"
@@ -13,10 +10,8 @@ import (
 )
 
 // lego issues the DNS-01 certificates; certbot keeps HTTP-01.
-var lego = struct {
-	version string
-	release release
-}{
+var lego = pinnedRelease{
+	root:    legoRoot,
 	version: "5.6.0",
 	release: release{
 		URL: "https://github.com/go-acme/lego/releases/download/v{version}/lego_v{version}_linux_{arch}.tar.gz",
@@ -39,16 +34,12 @@ const (
 	LegoTimer   = "/etc/systemd/system/princo-lego.timer"
 )
 
-func legoDir() string { return path.Join(legoRoot, "lego-"+lego.version) }
-func legoBin() string { return path.Join(legoDir(), "lego") }
-
-// dnsEnv is a DNS-01 certificate's credentials among the rendered files.
 func dnsEnv(name string) string { return path.Join(host.CertsDir, name, "dns.env") }
 
 // addLego adds the script and the daily timer that renews with it.
 func addLego(b *bundle.Bundle, p *host.Plan) error {
 	script, err := execute("lego.sh", map[string]any{
-		"Lego":         legoBin(),
+		"Lego":         lego.bin(),
 		"Dir":          LegoDir,
 		"Email":        p.ACMEEmail,
 		"Hook":         CertbotHook,
@@ -74,25 +65,4 @@ func addLego(b *bundle.Bundle, p *host.Plan) error {
 		bundle.File{Path: LegoTimer, Mode: 0o644, Data: timer},
 	)
 	return nil
-}
-
-// installLego puts the pinned lego on the host, unless it has it.
-func (d *Deployer) installLego(ctx context.Context, f facts) error {
-	if f.lego {
-		return nil
-	}
-	a, ok := lego.release.archive(lego.version, f.arch)
-	if !ok {
-		return fmt.Errorf("there's no lego %s for %s", lego.version, f.arch)
-	}
-	data, err := d.Fetch(ctx, a.URL)
-	if err != nil {
-		return err
-	}
-	files, err := lego.release.extract(a, data)
-	if err != nil {
-		return err
-	}
-	d.logf("installing lego %s on the host", lego.version)
-	return d.Remote.Run(ctx, fmt.Sprintf(installRelease, shellQuote(legoDir())), bytes.NewReader(files), d.Log)
 }

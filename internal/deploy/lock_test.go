@@ -12,6 +12,7 @@ import (
 
 type deployLockRemote struct {
 	held chan struct{}
+	lost chan struct{}
 }
 
 func (r deployLockRemote) Run(_ context.Context, script string, in io.Reader, out io.Writer) error {
@@ -27,8 +28,25 @@ func (r deployLockRemote) Run(_ context.Context, script string, in io.Reader, ou
 	if _, err := io.WriteString(out, "L"); err != nil {
 		return err
 	}
+	if r.lost != nil {
+		<-r.lost
+		return errors.New("connection closed")
+	}
 	_, err := io.Copy(io.Discard, in)
 	return err
+}
+
+func TestDeployLockLostCancelsWork(t *testing.T) {
+	lost := make(chan struct{})
+	d := Deployer{Remote: deployLockRemote{held: make(chan struct{}, 1), lost: lost}}
+	err := d.locked(t.Context(), func(ctx context.Context) error {
+		close(lost)
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorContains(t, err, "lost remote deploy lock")
+	require.ErrorContains(t, err, "connection closed")
 }
 
 func TestDeployLock(t *testing.T) {
