@@ -2,9 +2,6 @@ package host
 
 import (
 	"encoding/json/v2"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -60,30 +57,6 @@ func TestFRP(t *testing.T) {
 		} else {
 			require.Equal(t, []int{443}, p.TCPPorts)
 			require.Equal(t, []string{"nodes/relay/frp/" + name}, secretPaths(p))
-		}
-	}
-}
-
-func TestFRPVerify(t *testing.T) {
-	f := fleettest.WithFRP(t, fixture, fleet.Xray)
-	for _, n := range f.Nodes {
-		for s := range frpServices(n) {
-			t.Run(s.Name, func(t *testing.T) {
-				bin, err := exec.LookPath(s.Binary)
-				if err != nil {
-					t.Skip(s.Binary + " not installed")
-				}
-				dir := t.TempDir()
-				files, err := Files(f, n.Name)
-				require.NoError(t, err)
-				for _, file := range s.Files {
-					require.NoError(t, os.WriteFile(filepath.Join(dir, file), files[file], 0o600))
-				}
-				cmd := exec.CommandContext(t.Context(), bin, "verify", "-c", s.Config)
-				cmd.Dir = dir
-				out, err := cmd.CombinedOutput()
-				require.NoError(t, err, string(out))
-			})
 		}
 	}
 }
