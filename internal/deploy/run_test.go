@@ -27,8 +27,9 @@ import (
 
 // fakeRemote answers probe.sh with probe and records what else runs.
 type fakeRemote struct {
-	t     *testing.T
-	probe string
+	t       *testing.T
+	probe   string
+	reprobe string // optional response after provisioning
 	// steps names each script that ran: probe, provision, install,
 	// apply, check, issue <domain> or copy <domain>.
 	steps   []string
@@ -57,20 +58,30 @@ func (r *fakeRemote) Run(_ context.Context, script string, stdin io.Reader, stdo
 	case strings.Contains(script, "dpkg --print-architecture"):
 		r.steps = append(r.steps, "probe")
 		_, err := io.WriteString(stdout, r.probe)
+		if r.reprobe != "" {
+			r.probe = r.reprobe
+		}
 		return err
 	case strings.Contains(script, "apt-get install"):
 		r.steps = append(r.steps, "provision")
 	case strings.Contains(script, "dpkg -i"):
 		r.steps = append(r.steps, "install")
 		r.deb = in
+		_, err := io.WriteString(stdout, "/usr/bin/princo\n")
+		return err
 	case strings.Contains(script, `tar -x -C "$tmp"`):
 		r.steps = append(r.steps, "install engine")
 		r.release = in
 	case strings.Contains(script, "for dir in"):
 		r.steps = append(r.steps, "prune")
-	case strings.HasPrefix(script, "princo host apply"):
+	case strings.HasPrefix(script, "/usr/bin/princo host apply"), strings.HasPrefix(script, "/opt/bin/princo host apply"):
 		var b bundle.Bundle
 		require.NoError(r.t, json.Unmarshal(in, &b))
+		for _, f := range b.Files {
+			if f.Path == MonitorService {
+				require.Contains(r.t, string(f.Data), "ExecStart="+strings.Fields(script)[0]+" host monitor ")
+			}
+		}
 		r.bundles = append(r.bundles, &b)
 		if strings.HasSuffix(script, "--check") {
 			r.steps = append(r.steps, "check")
@@ -122,7 +133,7 @@ func TestDeploy_FreshHost(t *testing.T) {
 }
 
 func TestDeploy_CopiesLinkedCertificates(t *testing.T) {
-	r := &fakeRemote{t: t, probe: "arch amd64\nengine\nprinco 0.2.0\nformat 2\nopenssl\nlinked de.example.com\nlinked subs.example.com\n"}
+	r := &fakeRemote{t: t, probe: "arch amd64\nengine\nprinco 0.2.0\nformat 2\nbinary /opt/bin/princo\nopenssl\nlinked de.example.com\nlinked subs.example.com\n"}
 	d, _ := newDeployer(r, "0.2.0")
 	p, files, ruleSets := plan(t, "de")
 	require.NoError(t, d.Deploy(t.Context(), p, files, ruleSets))
@@ -134,7 +145,7 @@ func TestDeploy_CopiesLinkedCertificates(t *testing.T) {
 }
 
 func TestDeploy_UpToDate(t *testing.T) {
-	r := &fakeRemote{t: t, probe: "arch amd64\nengine\nprinco 0.2.0\nformat 2\n"}
+	r := &fakeRemote{t: t, probe: "arch amd64\nengine\nprinco 0.2.0\nformat 2\nbinary /opt/bin/princo\n"}
 	d, _ := newDeployer(r, "0.2.0")
 	p, files, ruleSets := plan(t, "us")
 	require.NoError(t, d.Deploy(t.Context(), p, files, ruleSets))
@@ -165,7 +176,7 @@ func TestDeploy_DevBuild(t *testing.T) {
 		require.ErrorContains(t, d.Deploy(t.Context(), p, files, ruleSets), "pass --princo-deb")
 		require.Equal(t, []string{"probe"}, r.steps)
 	}
-	r = &fakeRemote{t: t, probe: "arch amd64\nengine\nprinco 0.2.0+abc1234\nformat 2\n"}
+	r = &fakeRemote{t: t, probe: "arch amd64\nengine\nprinco 0.2.0+abc1234\nformat 2\nbinary /opt/bin/princo\n"}
 	d, _ = newDeployer(r, "0.2.0+abc1234")
 	require.NoError(t, d.Deploy(t.Context(), p, files, ruleSets))
 	require.Equal(t, []string{"probe", "provision", "apply", "prune"}, r.steps)
@@ -177,19 +188,19 @@ func TestDeploy_DevBuild(t *testing.T) {
 }
 
 func TestDeploy_OtherNode(t *testing.T) {
-	r := &fakeRemote{t: t, probe: "arch amd64\nengine\nnode us\nprinco 0.2.0\nformat 2\n"}
+	r := &fakeRemote{t: t, probe: "arch amd64\nengine\nnode us\nprinco 0.2.0\nformat 2\nbinary /opt/bin/princo\n"}
 	d, _ := newDeployer(r, "0.2.0")
 	p, files, ruleSets := plan(t, "de")
 	require.ErrorContains(t, d.Deploy(t.Context(), p, files, ruleSets), "this host runs node us, not de")
 	require.Equal(t, []string{"probe"}, r.steps, "nothing changes on the host")
 
-	r = &fakeRemote{t: t, probe: "arch amd64\nengine\nnode de\nprinco 0.2.0\nformat 2\n"}
+	r = &fakeRemote{t: t, probe: "arch amd64\nengine\nnode de\nprinco 0.2.0\nformat 2\nbinary /opt/bin/princo\n"}
 	d, _ = newDeployer(r, "0.2.0")
 	require.NoError(t, d.Deploy(t.Context(), p, files, ruleSets))
 }
 
 func TestDeploy_MuxRemoved(t *testing.T) {
-	r := &fakeRemote{t: t, probe: "arch amd64\nengine\nnode us\nstream\nprinco 0.2.0\nformat 2\n"}
+	r := &fakeRemote{t: t, probe: "arch amd64\nengine\nnode us\nstream\nprinco 0.2.0\nformat 2\nbinary /opt/bin/princo\n"}
 	d, _ := newDeployer(r, "0.2.0")
 	p, files, ruleSets := plan(t, "us")
 	require.NoError(t, d.Deploy(t.Context(), p, files, ruleSets))
@@ -199,7 +210,7 @@ func TestDeploy_MuxRemoved(t *testing.T) {
 func TestCheck(t *testing.T) {
 	p, files, ruleSets := plan(t, "de")
 
-	r := &fakeRemote{t: t, probe: "arch amd64\nengine\nprinco 0.2.0\nformat 2\nmissing subs.example.com\n"}
+	r := &fakeRemote{t: t, probe: "arch amd64\nengine\nprinco 0.2.0\nformat 2\nbinary /opt/bin/princo\nmissing subs.example.com\n"}
 	d, _ := newDeployer(r, "0.2.0")
 	require.NoError(t, d.Check(t.Context(), p, files, ruleSets))
 	require.Equal(t, []string{"probe", "check"}, r.steps)
@@ -208,6 +219,17 @@ func TestCheck(t *testing.T) {
 	r = &fakeRemote{t: t, probe: "arch amd64\nengine\n"}
 	d, _ = newDeployer(r, "0.2.0")
 	require.ErrorContains(t, d.Check(t.Context(), p, files, ruleSets), "the host has no princo yet")
+}
+
+func TestUnsafePrincoPath(t *testing.T) {
+	p, files, sets := plan(t, "de")
+	for _, bin := range []string{"", "princo", "/usr/bin/princo;id", "/opt/%u/princo"} {
+		r := &fakeRemote{t: t, probe: "arch amd64\nprinco 0.2.0\nformat 2\nbinary " + bin + "\n"}
+		d, _ := newDeployer(r, "0.2.0")
+		require.ErrorContains(t, d.Deploy(t.Context(), p, files, sets), "invalid absolute path")
+		require.ErrorContains(t, d.Check(t.Context(), p, files, sets), "invalid absolute path")
+		require.Equal(t, []string{"probe", "probe"}, r.steps)
+	}
 }
 
 func TestProbe_Certificates(t *testing.T) {
@@ -362,7 +384,7 @@ func TestDeploy_FRP(t *testing.T) {
 	_, _, sets := plan(t, "relay")
 	archive := tarGzOf(t, "frp/frps", "frp/frpc", "frp/LICENSE")
 	withRelease(t, "frp", frp.release.URL, archive)
-	r := &fakeRemote{t: t, probe: "arch amd64\nengine\nprinco 0.2.0\nformat 2\n"}
+	r := &fakeRemote{t: t, probe: "arch amd64\nengine\nprinco 0.2.0\nformat 2\nbinary /opt/bin/princo\n"}
 	d, _ := newDeployer(r, "0.2.0")
 	d.Fetch = func(_ context.Context, url string) ([]byte, error) {
 		require.Contains(t, url, "linux_amd64.tar.gz")
@@ -399,7 +421,7 @@ func TestDeploy_InstallsEngine(t *testing.T) {
 	withRelease(t, "xray", "https://example.com/xray.zip", zipped)
 
 	p, files, ruleSets := plan(t, "fi")
-	r := &fakeRemote{t: t, probe: "arch amd64\nprinco 0.2.0\nformat 2\n"}
+	r := &fakeRemote{t: t, probe: "arch amd64\nprinco 0.2.0\nformat 2\nbinary /opt/bin/princo\n"}
 	d, _ := newDeployer(r, "0.2.0")
 	var fetched []string
 	d.Fetch = func(_ context.Context, url string) ([]byte, error) {
@@ -411,16 +433,16 @@ func TestDeploy_InstallsEngine(t *testing.T) {
 	require.Equal(t, []string{"https://example.com/xray.zip"}, fetched)
 	require.Equal(t, map[string]string{"xray": "xray"}, untar(t, r.release), "only the files the engine needs")
 
-	r = &fakeRemote{t: t, probe: "arch amd64\nengine\nprinco 0.2.0\nformat 2\n"}
+	r = &fakeRemote{t: t, probe: "arch amd64\nengine\nprinco 0.2.0\nformat 2\nbinary /opt/bin/princo\n"}
 	d, _ = newDeployer(r, "0.2.0")
 	require.NoError(t, d.Deploy(t.Context(), p, files, ruleSets))
 	require.Equal(t, []string{"probe", "provision", "apply", "prune"}, r.steps, "the host has this release")
 
-	r = &fakeRemote{t: t, probe: "arch arm64\nprinco 0.2.0\nformat 2\n"}
+	r = &fakeRemote{t: t, probe: "arch arm64\nprinco 0.2.0\nformat 2\nbinary /opt/bin/princo\n"}
 	d, _ = newDeployer(r, "0.2.0")
 	require.ErrorContains(t, d.Deploy(t.Context(), p, files, ruleSets), "there's no xray 26.10.21 for arm64")
 
-	r = &fakeRemote{t: t, probe: "arch amd64\nprinco 0.2.0\nformat 2\n"}
+	r = &fakeRemote{t: t, probe: "arch amd64\nprinco 0.2.0\nformat 2\nbinary /opt/bin/princo\n"}
 	d, _ = newDeployer(r, "0.2.0")
 	d.Fetch = func(context.Context, string) ([]byte, error) { return []byte("tampered"), nil }
 	require.ErrorContains(t, d.Deploy(t.Context(), p, files, ruleSets), "doesn't match its pinned SHA-256")
@@ -463,7 +485,7 @@ func (f remoteFunc) Run(_ context.Context, script string, _ io.Reader, _ io.Writ
 }
 
 func TestDeploy_SitesRemoved(t *testing.T) {
-	r := &fakeRemote{t: t, probe: "arch amd64\nengine\nprinco 0.2.0\nformat 2\nsite\n"}
+	r := &fakeRemote{t: t, probe: "arch amd64\nengine\nprinco 0.2.0\nformat 2\nbinary /opt/bin/princo\nsite\n"}
 	d, _ := newDeployer(r, "0.2.0")
 	p, files, ruleSets := plan(t, "us")
 	require.NoError(t, d.Deploy(t.Context(), p, files, ruleSets))

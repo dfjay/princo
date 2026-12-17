@@ -6,8 +6,7 @@ After=network-online.target {{.Unit}}
 
 [Service]
 Type=oneshot
-# By name: systemd finds princo where its package or the admin put it.
-ExecStart=princo host monitor --config {{.Config}} --state {{.State}}
+ExecStart={{.Princo}} host monitor --config {{.Config}} --state {{.State}}
 TimeoutStartSec=90s
 NoNewPrivileges=yes
 ProtectSystem=strict

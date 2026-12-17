@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -40,7 +41,7 @@ type Deployer struct {
 // facts are what probe.sh tells; princo and node are empty when the host
 // has none.
 type facts struct {
-	arch, princo, node string
+	arch, princo, binary, node string
 	// Whether the host has the pinned releases.
 	engine, lego, frp bool
 	// format covers both bundle retirement and tunnel-aware host monitoring.
@@ -71,7 +72,10 @@ func (d *Deployer) deploy(ctx context.Context, p *host.Plan, files, ruleSets map
 	if err != nil {
 		return err
 	}
-	if err := d.installPrinco(ctx, f); err != nil {
+	if err := d.installPrinco(ctx, &f); err != nil {
+		return err
+	}
+	if err := f.checkBinary(); err != nil {
 		return err
 	}
 	d.logf("installing packages")
@@ -83,9 +87,12 @@ func (d *Deployer) deploy(ctx context.Context, p *host.Plan, files, ruleSets map
 	if !f.openssl && slices.ContainsFunc(certificates(p, fleet.CertHTTP, fleet.CertDNS), func(c host.Certificate) bool {
 		return !slices.Contains(f.missing, c.Name) && !slices.Contains(f.linked, c.Name)
 	}) {
-		if f, err = d.probe(ctx, p); err != nil {
+		updated, err := d.probe(ctx, p)
+		if err != nil {
 			return err
 		}
+		// Keep the verified executable even if provisioning changed PATH.
+		f.missing, f.linked = updated.missing, updated.linked
 	}
 	if err := d.installPinned(ctx, f.arch, f.engine, e.pinnedRelease); err != nil {
 		return err
@@ -109,7 +116,7 @@ func (d *Deployer) deploy(ctx context.Context, p *host.Plan, files, ruleSets map
 			return err
 		}
 		d.logf("readying the host to issue certificates")
-		if err := d.apply(ctx, b, false); err != nil {
+		if err := d.apply(ctx, f.binary, b, false); err != nil {
 			return err
 		}
 		for _, name := range f.missing {
@@ -118,12 +125,12 @@ func (d *Deployer) deploy(ctx context.Context, p *host.Plan, files, ruleSets map
 			}
 		}
 	}
-	b, err := Build(p, files, ruleSets, f.earlier)
+	b, err := Build(p, files, ruleSets, f.binary, f.earlier)
 	if err != nil {
 		return err
 	}
 	d.logf("applying node %s", p.Node)
-	if err := d.apply(ctx, b, false); err != nil {
+	if err := d.apply(ctx, f.binary, b, false); err != nil {
 		return err
 	}
 	return d.cleanup(ctx, p, e)
@@ -163,11 +170,14 @@ func (d *Deployer) Check(ctx context.Context, p *host.Plan, files, ruleSets map[
 	if f.princo == "" {
 		return errors.New("the host has no princo yet; deploying without --dry-run installs it")
 	}
-	b, err := Build(p, files, ruleSets, f.earlier)
+	if err := f.checkBinary(); err != nil {
+		return err
+	}
+	b, err := Build(p, files, ruleSets, f.binary, f.earlier)
 	if err != nil {
 		return err
 	}
-	return d.apply(ctx, b, true)
+	return d.apply(ctx, f.binary, b, true)
 }
 
 func (d *Deployer) probe(ctx context.Context, p *host.Plan) (facts, error) {
@@ -195,6 +205,8 @@ func (d *Deployer) probe(ctx context.Context, p *host.Plan) (facts, error) {
 		switch key {
 		case "arch":
 			f.arch = value
+		case "binary":
+			f.binary = value
 		case "princo":
 			f.princo = value
 		case "format":
@@ -392,12 +404,28 @@ f=$(mktemp --suffix=.deb)
 trap 'rm -f "$f"' EXIT
 cat >"$f"
 dpkg -i "$f" >/dev/null
-[ "$(princo host format)" = %d ] || { echo "incompatible princo host format" >&2; exit 1; }
+bin=$(command -v princo)
+[ "$("$bin" host format)" = %d ] || { echo "incompatible princo host format" >&2; exit 1; }
+echo "$bin"
 `
+
+// The same absolute path goes verbatim into a shell command and systemd
+// ExecStart. Reject relative paths, shell metacharacters and unit specifiers.
+var executablePath = regexp.MustCompile(`^/[-a-zA-Z0-9._+/]+$`)
+
+func (f facts) checkBinary() error {
+	if f.format != strconv.Itoa(bundle.Format) {
+		return fmt.Errorf("incompatible host format: install princo with host format %d", bundle.Format)
+	}
+	if !executablePath.MatchString(f.binary) {
+		return fmt.Errorf("invalid absolute path to host princo: %q", f.binary)
+	}
+	return nil
+}
 
 // The host reader must understand every emitted file, not merely expose
 // a monitor command. Never provision a node with an incompatible reader.
-func (d *Deployer) installPrinco(ctx context.Context, f facts) error {
+func (d *Deployer) installPrinco(ctx context.Context, f *facts) error {
 	deb := d.Deb
 	if deb == nil {
 		dev := strings.Contains(d.Version, "+")
@@ -414,15 +442,21 @@ func (d *Deployer) installPrinco(ctx context.Context, f facts) error {
 		}
 	}
 	d.logf("installing princo on the host")
-	return d.Remote.Run(ctx, fmt.Sprintf(installDeb, bundle.Format), bytes.NewReader(deb), d.Log)
+	var out bytes.Buffer
+	if err := d.Remote.Run(ctx, fmt.Sprintf(installDeb, bundle.Format), bytes.NewReader(deb), &out); err != nil {
+		return err
+	}
+	f.binary = strings.TrimSuffix(out.String(), "\n")
+	f.format = strconv.Itoa(bundle.Format)
+	return nil
 }
 
-func (d *Deployer) apply(ctx context.Context, b *bundle.Bundle, check bool) error {
+func (d *Deployer) apply(ctx context.Context, binary string, b *bundle.Bundle, check bool) error {
 	data, err := json.Marshal(b)
 	if err != nil {
 		return err
 	}
-	cmd := "princo host apply"
+	cmd := binary + " host apply"
 	if check {
 		cmd += " --check"
 	}

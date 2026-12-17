@@ -141,5 +141,7 @@ func (a pipeAddr) Network() string { return "ssh" }
 func (a pipeAddr) String() string  { return string(a) }
 
 func (s *SSH) args(args ...string) []string {
-	return append([]string{"-S", s.controlDir + sshSocket}, args...)
+	// OpenSSH expands percent tokens in -S, even in a literal TMPDIR.
+	socket := strings.ReplaceAll(s.controlDir+sshSocket, "%", "%%")
+	return append([]string{"-S", socket}, args...)
 }

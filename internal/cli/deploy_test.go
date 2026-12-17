@@ -15,8 +15,7 @@ import (
 )
 
 // fakeSSH puts an ssh on PATH that logs its calls in dir/calls, keeps the
-// stdin of princo host apply in dir/stdin, and answers like a host with
-// princo 0.1.1 would.
+// stdin of princo host apply in dir/stdin, and reports a compatible host.
 func fakeSSH(t *testing.T) (dir string) {
 	t.Helper()
 	dir = t.TempDir()
@@ -28,7 +27,7 @@ case "$last" in
 *) script=$last ;;
 esac
 case "$script" in
-*"dpkg --print-architecture"*) printf 'arch amd64\nprinco 0.1.1\n' ;;
+*"dpkg --print-architecture"*) printf 'arch amd64\nprinco 0.2.0\nformat 2\nbinary /opt/bin/princo\n' ;;
 *"princo host apply"*)
 	cat >"${0%/*}/stdin"
 	echo '+ /etc/systemd/system/princo.service'
@@ -68,7 +67,7 @@ func TestDeploy_DryRun(t *testing.T) {
 
 	calls := sshCalls(t, ssh)
 	require.Contains(t, calls, "-f -N root@de.example.com\n", "the node's ssh: from princo.yaml")
-	require.Contains(t, calls, `set -- sudo -n; fi; exec "$@" sh -c 'princo host apply --check'`)
+	require.Contains(t, calls, `set -- sudo -n; fi; exec "$@" sh -c '/opt/bin/princo host apply --check'`)
 	require.Contains(t, calls, "-O exit root@de.example.com\n")
 
 	stdin, err := os.ReadFile(filepath.Join(ssh, "stdin"))

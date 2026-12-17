@@ -82,7 +82,7 @@ type Earlier struct {
 
 // Build is the bundle of node p.Node from its rendered files (host.Files)
 // and rule sets. The host must have the plan's certificates (Bootstrap).
-func Build(p *host.Plan, files, ruleSets map[string][]byte, earlier Earlier) (*bundle.Bundle, error) {
+func Build(p *host.Plan, files, ruleSets map[string][]byte, binary string, earlier Earlier) (*bundle.Bundle, error) {
 	e, ok := engines[p.Engine]
 	if !ok {
 		return nil, fmt.Errorf("princo deploy can't run engine %s yet", p.Engine)
@@ -179,7 +179,11 @@ func Build(p *host.Plan, files, ruleSets map[string][]byte, earlier Earlier) (*b
 		if err := addLego(b, p); err != nil {
 			return nil, err
 		}
-		units = append(units, bundle.Unit{Name: "princo-lego.timer", Files: []string{LegoService, LegoTimer}})
+		deps := []string{LegoService, LegoTimer, LegoScript, CertbotHook}
+		for _, c := range certificates(p, fleet.CertDNS) {
+			deps = append(deps, path.Join(FilesDir, dnsEnv(c.Name)))
+		}
+		units = append(units, bundle.Unit{Name: path.Base(LegoTimer), Files: deps})
 	}
 	// Whichever leaves TCP 443 goes first. Losing the multiplexer, nginx
 	// restarts on the emptied StreamConf: reloaded, its old workers would
@@ -196,17 +200,18 @@ func Build(p *host.Plan, files, ruleSets map[string][]byte, earlier Earlier) (*b
 	}
 	// Last: it checks what the units before it run.
 	if p.Monitor != nil {
-		if err := addMonitor(b, p); err != nil {
+		if err := addMonitor(b, p, binary); err != nil {
 			return nil, err
 		}
-		b.Units = append(b.Units, bundle.Unit{Name: path.Base(MonitorTimer), Files: []string{MonitorService, MonitorTimer}})
+		b.Units = append(b.Units, bundle.Unit{Name: path.Base(MonitorTimer), Files: []string{MonitorService, MonitorTimer, path.Join(FilesDir, p.Monitor.Config)}})
 	}
 	return b, nil
 }
 
 // addMonitor adds the timer that checks the node and its service.
-func addMonitor(b *bundle.Bundle, p *host.Plan) error {
+func addMonitor(b *bundle.Bundle, p *host.Plan, binary string) error {
 	service, err := execute("princo-monitor.service", map[string]any{
+		"Princo": binary,
 		"Node":   p.Node,
 		"Unit":   host.EngineUnit,
 		"Config": path.Join(FilesDir, p.Monitor.Config),

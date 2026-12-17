@@ -21,3 +21,4 @@ unit nginx.service reload=true check=["nginx" "-t" "-q"]
 unit princo-monitor.timer reload=false check=[]
   /etc/systemd/system/princo-monitor.service
   /etc/systemd/system/princo-monitor.timer
+  /var/lib/princo/files/monitor.json

@@ -40,7 +40,8 @@ One SSH deployment holds the host lock from inspection through cleanup.
 
 1. Check `princo host format`. Release builds install matching, signature-verified
    princo packages. For a development build and a missing or incompatible
-   host binary, pass `--princo-deb PATH`.
+   host binary, pass `--princo-deb PATH`. Apply and scheduled monitoring
+   use the same verified executable path.
 2. Install required packages and checksum-pinned binaries. With active UFW,
    open public ports and later remove obsolete rules marked `princo`.
 3. Issue missing certificates. Certbot handles HTTP-01; `princo-lego.timer`
@@ -64,6 +65,11 @@ If validation, restart, the initial health check or saving state fails,
 princo attempts to restore managed files and services, including retired
 units. The previous binary stays available until success. Packages and
 certificate issuance are outside rollback. Xray config changes restart Xray.
+
+After an interrupted deploy, rerun it with the desired configuration.
+The next full apply reconciles newly created files and units. If princo
+reports a timer without a unit inventory, deploy once with monitoring or
+DNS-01 still configured, then remove it.
 
 ### Rolling out chain changes
 

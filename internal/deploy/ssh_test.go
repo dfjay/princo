@@ -48,6 +48,12 @@ func TestSSHControlBase(t *testing.T) {
 	require.Equal(t, "/tmp", sshControlBase())
 }
 
+func TestSSHControlPathEscapesTokens(t *testing.T) {
+	s := SSH{controlDir: "/tmp/100%/%h-%q"}
+	require.Equal(t, []string{"-S", "/tmp/100%%/%%h-%%q/ctl"}, s.args())
+	require.Equal(t, "/tmp/100%/%h-%q", s.controlDir)
+}
+
 func TestSSH_Dial(t *testing.T) {
 	exe, err := os.Executable()
 	require.NoError(t, err)
