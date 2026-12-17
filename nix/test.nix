@@ -6,6 +6,19 @@
 { pkgs, ... }:
 
 let
+  fleet = [
+    ../testdata/fleet/princo.yaml
+    (pkgs.writeText "frp.yaml" ''
+      princo: v1
+      nodes:
+        fi:
+          address: fi
+          exits:
+            via-de: { via: de, users: all }
+          tunnels:
+            de: { type: frp, listen_port: 7001, local_port: 17001 }
+    '')
+  ];
   # The fixture's plaintext secrets, one file per path, as a secrets dir.
   secretsDir =
     pkgs.runCommand "princo-test-secrets"
@@ -21,6 +34,9 @@ let
           mkdir -p "$out/$(dirname "$path")"
           jq -j --arg p "$path" 'getpath($p | split("/"))' secrets.json > "$out/$path"
         done
+        mkdir -p "$out/nodes/fi/frp"
+        echo synthetic-fi-de > "$out/nodes/fi/frp/de"
+        echo 635f14d6-4f2a-48ec-bcac-766c394411ed > "$out/nodes/fi/chain"
       '';
   # Stand-ins for the preset's data, which is large.
   ruleData = {
@@ -37,7 +53,7 @@ in
       imports = [ self.nixosModules.default ];
       services.princo = {
         enable = true;
-        config = ../testdata/fleet/princo.yaml;
+        config = fleet;
         node = "de";
         secretsDir = "${secretsDir}";
         inherit ruleData;
@@ -47,6 +63,7 @@ in
       security.acme.defaults.server = "https://127.0.0.1:1/directory";
       environment.systemPackages = [
         pkgs.curl
+        pkgs.netcat-openbsd
         pkgs.sing-box
         config.services.princo.package
       ];
@@ -58,11 +75,13 @@ in
       imports = [ self.nixosModules.default ];
       services.princo = {
         enable = true;
-        config = ../testdata/fleet/princo.yaml;
+        config = fleet;
         node = "fi";
         secretsDir = "${secretsDir}";
         inherit ruleData;
       };
+      # Only the private network between these two VMs admits the FRP client.
+      networking.firewall.interfaces.eth1.allowedTCPPorts = [ 7001 ];
       security.acme.acceptTerms = true;
       environment.systemPackages = [
         pkgs.xray
@@ -79,6 +98,11 @@ in
     machine.wait_for_unit("princo-render.service")
     machine.wait_for_unit("princo.service")
     machine.wait_for_unit("nginx.service")
+    fi.wait_for_unit("princo-frps-de.service")
+    machine.wait_for_unit("princo-frpc-fi.service")
+    # frps opens this socket only after frpc has authenticated and registered.
+    fi.wait_until_succeeds("ss -Hltn 'sport = :17001' | grep -qF '127.0.0.1:17001'")
+    machine.fail("nc -zw2 fi 17001")
 
     machine.succeed("sing-box check -c /run/princo/files/sing-box.json")
     machine.wait_for_open_port(443)   # nginx stream

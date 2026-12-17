@@ -80,6 +80,7 @@ func Build(cfg *config.Config, sec secrets.Getter) (*Fleet, error) {
 	b.subscription()
 	b.certificates()
 	b.monitor()
+	b.tunnels()
 	b.checkChains()
 	b.realityNames()
 	b.ruleData()
@@ -155,17 +156,17 @@ func (b *builder) nodes() {
 				ServerName: cmp.Or(c.Reality.ServerName, def.ServerName),
 				ShortID:    cmp.Or(c.Reality.ShortID, def.ShortID),
 				PublicKey:  c.Reality.PublicKey,
-				PrivateKey: b.secret(where+".reality.private_key", c.Reality.PrivateKey, secretReality(name), SecretRealityKey),
-				Transports: b.transports(where+".reality.transports", n.Engine, c.Reality.Transports, def.Transports),
+				PrivateKey: b.secret(where+".protocols.reality.private_key", c.Reality.PrivateKey, secretReality(name), SecretRealityKey),
+				Transports: b.transports(where+".protocols.reality.transports", n.Engine, c.Reality.Transports, def.Transports),
 			}
 			if n.Reality.ServerName == "" || n.Reality.ShortID == "" || n.Reality.PublicKey == "" {
-				b.errorf("%s.reality: server_name, short_id and public_key are required", where)
+				b.errorf("%s.protocols.reality: server_name, short_id and public_key are required", where)
 			}
 			n.Reality.TargetHost, n.Reality.TargetPort = n.Reality.ServerName, 443
 			if target := cmp.Or(c.Reality.Target, def.Target); target != "" {
 				var ok bool
 				if n.Reality.TargetHost, n.Reality.TargetPort, ok = hostPort(target); !ok {
-					b.errorf("%s.reality.target: want host:port, e.g. 127.0.0.1:8443, got %q", where, target)
+					b.errorf("%s.protocols.reality.target: want host:port, e.g. 127.0.0.1:8443, got %q", where, target)
 				}
 			}
 		}
@@ -180,24 +181,24 @@ func (b *builder) nodes() {
 					h.Masquerade = "https://" + n.Reality.ServerName
 				}
 				if h.Masquerade == "" {
-					b.errorf("%s.hysteria2: masquerade is required without reality.server_name to default to", where)
+					b.errorf("%s.protocols.hysteria2: masquerade is required without reality.server_name to default to", where)
 				}
 				if own.ObfsPassword != nil {
-					b.errorf("%s.hysteria2.obfs_password: needs obfs", where)
+					b.errorf("%s.protocols.hysteria2.obfs_password: needs obfs", where)
 				}
 			case !slices.Contains(hysteria2Obfs, h.Obfs):
-				b.errorf("%s.hysteria2.obfs: want none, %s, got %q", where, strings.Join(hysteria2Obfs, " or "), h.Obfs)
+				b.errorf("%s.protocols.hysteria2.obfs: want none, %s, got %q", where, strings.Join(hysteria2Obfs, " or "), h.Obfs)
 			default:
 				if own.Masquerade != "" {
-					b.errorf("%s.hysteria2.masquerade: has no effect with obfs, which hides the HTTP/3 server", where)
+					b.errorf("%s.protocols.hysteria2.masquerade: has no effect with obfs, which hides the HTTP/3 server", where)
 				}
-				h.ObfsPassword = b.secret(where+".hysteria2.obfs_password", cmp.Or(own.ObfsPassword, def.ObfsPassword), secretHysteria2Obfs, SecretPassword)
+				h.ObfsPassword = b.secret(where+".protocols.hysteria2.obfs_password", cmp.Or(own.ObfsPassword, def.ObfsPassword), secretHysteria2Obfs, SecretPassword)
 			}
 			n.Hysteria2 = h
 		}
 		if c.Naive != nil {
 			if c.Naive.Domain == "" {
-				b.errorf("%s.naive: domain is required", where)
+				b.errorf("%s.protocols.naive: domain is required", where)
 			}
 			n.Naive = &Naive{Domain: c.Naive.Domain}
 		}
@@ -208,7 +209,7 @@ func (b *builder) nodes() {
 		if served, ok := engineProtocols[n.Engine]; ok {
 			for _, p := range protocols {
 				if !slices.Contains(served, p) {
-					b.errorf("%s.%s: engine %s doesn't serve it", where, p, n.Engine)
+					b.errorf("%s.protocols.%s: engine %s doesn't serve it", where, p, n.Engine)
 				}
 			}
 		}
@@ -216,7 +217,7 @@ func (b *builder) nodes() {
 			b.errorf("%s: address is required", where)
 		}
 		if _, err := netip.ParseAddr(n.Address); err == nil && n.Hysteria2 != nil {
-			b.errorf("%s.hysteria2: needs address to be a domain, which its certificate is for", where)
+			b.errorf("%s.protocols.hysteria2: needs address to be a domain, which its certificate is for", where)
 		}
 
 		if dns := cmp.Or(c.DNS, d.DNS); dns != nil {
@@ -316,16 +317,20 @@ func hostPort(s string) (string, int, bool) {
 	return host, int(p), err == nil && perr == nil && p != 0 && (aerr == nil || len(host) <= 253 && hostnameRe.MatchString(host))
 }
 
+func localHost(host string) bool {
+	ip, err := netip.ParseAddr(host)
+	return err == nil && (ip.IsLoopback() || ip.IsUnspecified()) || strings.EqualFold(strings.TrimSuffix(host, "."), "localhost")
+}
+
 // loopsBack reports whether n's Reality target is where its own Reality
 // listens: 443 on the node, or behind the multiplexer, which sends
 // whatever it doesn't route to Reality. Names are compared, not resolved:
 // another name of the node gets through, as docs/config.md warns.
 func loopsBack(n *Node) bool {
 	host, port := n.Reality.TargetHost, n.Reality.TargetPort
-	ip, err := netip.ParseAddr(host)
-	local := err == nil && (ip.IsLoopback() || ip.IsUnspecified()) || strings.EqualFold(host, "localhost")
+	local := localHost(host)
 	own := local || strings.EqualFold(host, n.Address)
-	return own && (port == 443 || local && n.Mux() && port == MuxRealityPort)
+	return own && (port == 443 || local && port == n.RealityPort())
 }
 
 // xrayLimits reports what an xray node can't do that sing-box can.
@@ -390,8 +395,8 @@ func (b *builder) monitor() {
 		where := fmt.Sprintf("monitor.reach[%d]", i)
 		rule := Reach{To: b.selector(where+".to", r.To)}
 		// Empty is all for to; here it would have every node check.
-		if r.From == "" {
-			b.errorf("%s.from: want the nodes that check: <tag>, !<tag> or all", where)
+		if r.From.Empty() {
+			b.errorf("%s.from: want the nodes that check: tag:<name>, !tag:<name>, all or a list of nodes", where)
 			continue
 		}
 		rule.From = b.selector(where+".from", r.From)
@@ -459,13 +464,10 @@ func (b *builder) channel(where, name string, c config.Channel) Channel {
 	default:
 		b.errorf("%s.type: want telegram or webhook, got %q", where, c.Type)
 	}
-	if c.Via != "" {
-		sel, err := parseSelector(c.Via)
-		switch {
-		case err != nil:
-			b.errorf("%s.via: %v", where, err)
-		case slices.ContainsFunc(b.f.Nodes, func(n *Node) bool { return !sel.Matches(n) }) &&
-			!slices.ContainsFunc(b.f.Nodes, func(n *Node) bool { return sel.Matches(n) && n.Reality != nil }):
+	if !c.Via.Empty() {
+		sel, ok := b.parseSelector(where+".via", c.Via)
+		if ok && slices.ContainsFunc(b.f.Nodes, func(n *Node) bool { return !sel.Matches(n) }) &&
+			!slices.ContainsFunc(b.f.Nodes, func(n *Node) bool { return sel.Matches(n) && n.Reality != nil }) {
 			// The nodes it leaves out have no one to report through.
 			b.errorf("%s.via: no node with reality matches %s", where, c.Via)
 		}
@@ -485,12 +487,9 @@ func (b *builder) filled(where string, ref *secrets.SecretOrPlain, convention st
 }
 
 // selector parses s, which must select a node.
-func (b *builder) selector(where, s string) Selector {
-	sel, err := parseSelector(s)
-	switch {
-	case err != nil:
-		b.errorf("%s: %v", where, err)
-	case !slices.ContainsFunc(b.f.Nodes, sel.Matches):
+func (b *builder) selector(where string, s config.NodeSelector) Selector {
+	sel, ok := b.parseSelector(where, s)
+	if ok && !slices.ContainsFunc(b.f.Nodes, sel.Matches) {
 		b.errorf("%s: no node matches %s", where, s)
 	}
 	return sel
@@ -545,7 +544,7 @@ func (b *builder) subscription() {
 			taken[strings.ToLower(pt.Host)] = fmt.Sprintf("nodes.%s.passthrough sends it to %s", n.Name, pt.Target)
 		}
 		if n.Naive != nil {
-			taken[strings.ToLower(n.Naive.Domain)] = fmt.Sprintf("nodes.%s.naive.domain takes it to Naive; give one of them another name", n.Name)
+			taken[strings.ToLower(n.Naive.Domain)] = fmt.Sprintf("nodes.%s.protocols.naive.domain takes it to Naive; give one of them another name", n.Name)
 		}
 	}
 	s := &Subscription{Node: n, Fetch: map[string]SiteFetch{}}
@@ -693,7 +692,7 @@ func (b *builder) realityNames() {
 			continue
 		}
 		if loopsBack(n) {
-			b.errorf("nodes.%s.reality.target: %s is the node's own Reality listener, which would hand the handshake back to itself; point it at a site", n.Name, net.JoinHostPort(n.Reality.TargetHost, strconv.Itoa(n.Reality.TargetPort)))
+			b.errorf("nodes.%s.protocols.reality.target: %s is the node's own Reality listener, which would hand the handshake back to itself; point it at a site", n.Name, net.JoinHostPort(n.Reality.TargetHost, strconv.Itoa(n.Reality.TargetPort)))
 		}
 		if !n.Mux() {
 			continue
@@ -712,7 +711,7 @@ func (b *builder) realityNames() {
 			taken[strings.ToLower(n.Naive.Domain)] = "naive; give one of them another name"
 		}
 		if to, ok := taken[strings.ToLower(n.Reality.ServerName)]; ok {
-			b.errorf("nodes.%s.reality.server_name: the multiplexer sends %s to %s", n.Name, n.Reality.ServerName, to)
+			b.errorf("nodes.%s.protocols.reality.server_name: the multiplexer sends %s to %s", n.Name, n.Reality.ServerName, to)
 		}
 	}
 }
@@ -800,41 +799,35 @@ func hasMembers(u *User, g Group) bool {
 	return slices.ContainsFunc(u.Nodes, func(n *Node) bool { return len(g.Accounts(u, n)) > 0 && len(n.ClientProtocols()) > 0 })
 }
 
-// unusableGroups reports the groups whose nodes of u's all serve only
-// what the profile can't use, as reality over xhttp alone. Such a group
-// gives way to its fallback and in the end to direct, like one without
-// nodes, but u was given nodes for it: direct must be asked for, by a
-// fallback that leads there or to a group u has members in. Apply the same
-// check to explicit exit lists when none of the exits is accessible.
+// Resolve the same fallback graph for final, routing and DNS. A group can
+// disappear from a user's menu, but not silently become a direct route.
 func (b *builder) unusableGroups(u *User) {
-	groups := map[string]Group{}
-	for _, g := range u.Client.Groups {
-		groups[g.Name] = g
+	required := map[string]bool{u.Client.Final: true}
+	for _, r := range u.Client.Rules {
+		required[r.Via] = true
+	}
+	if d := u.Client.DNS; d != nil {
+		for _, server := range d.Servers {
+			required[server.Via] = true
+		}
 	}
 	for _, g := range u.Client.Groups {
+		if u.ResolveGroup(g.Name) != "" {
+			continue
+		}
 		var unusable []string
 		for _, n := range u.Nodes {
 			if g.Members.Matches(n) && len(n.ClientProtocols()) == 0 {
 				unusable = append(unusable, n.Name)
 			}
 		}
-		if hasMembers(u, g) || len(unusable) == 0 && len(g.Exits) == 0 {
-			continue
-		}
-		// As the renderer resolves it; a loop ends nowhere.
-		leads, next := false, g.Fallback
-		for range len(groups) {
-			to, ok := groups[next]
-			leads = leads || next == "direct" || ok && hasMembers(u, to)
-			next = to.Fallback
-		}
-		if !leads {
-			if len(g.Exits) > 0 {
-				b.errorf("users.%s: group %s has no accessible exits; set an explicit fallback", u.Name, g.Name)
-				continue
-			}
-			b.errorf("users.%s: group %s has only nodes the profile can't use (%s), which serve no protocol %s speaks, and would go direct; give the user another node, or the group a fallback that leads to direct or to a group the user has nodes in",
-				u.Name, g.Name, strings.Join(unusable, ", "), ClientEngine)
+		switch {
+		case len(g.Exits) > 0:
+			b.errorf("users.%s: group %s has no accessible exits; set an explicit fallback", u.Name, g.Name)
+		case len(unusable) > 0:
+			b.errorf("users.%s: group %s has only nodes the profile can't use (%s), which serve no protocol %s speaks; set an explicit fallback", u.Name, g.Name, strings.Join(unusable, ", "), ClientEngine)
+		case required[g.Name]:
+			b.errorf("users.%s: group %s has no accessible nodes; set an explicit fallback", u.Name, g.Name)
 		}
 	}
 }
@@ -849,10 +842,7 @@ func (b *builder) buildClient(where string, c config.Client) Client {
 		if name == "direct" {
 			b.errorf("%s: \"direct\" is reserved", w)
 		}
-		sel, err := parseSelector(g.Nodes)
-		if err != nil {
-			b.errorf("%s.nodes: %w", w, err)
-		}
+		sel, valid := b.parseSelector(w+".nodes", g.Nodes)
 		if g.Exits != nil && len(g.Exits) == 0 {
 			b.errorf("%s.exits: empty list", w)
 		}
@@ -867,14 +857,13 @@ func (b *builder) buildClient(where string, c config.Client) Client {
 			}
 		}
 		var relay *Selector
-		if g.Relay != "" {
-			switch r, err := parseSelector(g.Relay); {
-			case err != nil:
-				b.errorf("%s.relay: %w", w, err)
-			case !slices.ContainsFunc(b.f.Nodes, func(n *Node) bool { return r.Matches(n) && len(n.Dials(ClientEngine)) > 0 }):
-				b.errorf("%s.relay: no node with reality over a transport the profiles speak matches %s", w, g.Relay)
-			default:
-				relay = &r
+		if !g.Relay.Empty() {
+			if r, ok := b.parseSelector(w+".relay", g.Relay); ok {
+				if !slices.ContainsFunc(b.f.Nodes, func(n *Node) bool { return r.Matches(n) && len(n.Dials(ClientEngine)) > 0 }) {
+					b.errorf("%s.relay: no node with reality over a transport the profiles speak matches %s", w, g.Relay)
+				} else {
+					relay = &r
+				}
 			}
 		}
 		if g.Fallback != "" && g.Fallback != "direct" && (g.Fallback == name || !slices.Contains(groups, g.Fallback)) {
@@ -893,7 +882,7 @@ func (b *builder) buildClient(where string, c config.Client) Client {
 		if def == "direct" && !g.IncludeDirect {
 			b.errorf("%s.default: direct needs include_direct: true", w)
 		}
-		if !slices.Contains([]string{"first", "auto", "direct"}, def) && err == nil {
+		if !slices.Contains([]string{"first", "auto", "direct"}, def) && valid {
 			if why := b.notMember(def, sel, relay, g.Exits); why != "" {
 				b.errorf("%s.default: want first, auto, direct or a member of the group such as fr/reality or fr/reality@ru; %q %s", w, def, why)
 			}
@@ -1093,17 +1082,41 @@ func (b *builder) dns(where string, c *config.DNS, groups []string) *DNS {
 	return d
 }
 
-func parseSelector(s string) (Selector, error) {
-	switch {
-	case s == "" || s == "all":
-		return Selector{All: true}, nil
-	case strings.HasPrefix(s, "!") && len(s) > 1:
-		return Selector{Tag: s[1:], Negate: true}, nil
-	case strings.HasPrefix(s, "!"):
-		return Selector{}, fmt.Errorf("want <tag>, !<tag> or all, got %q", s)
-	default:
-		return Selector{Tag: s}, nil
+func (b *builder) parseSelector(where string, s config.NodeSelector) (Selector, bool) {
+	if s.Names != nil {
+		if len(s.Names) == 0 {
+			b.errorf("%s: empty list of nodes", where)
+			return Selector{}, false
+		}
+		before := len(b.errs)
+		seen := make(map[string]bool, len(s.Names))
+		for _, name := range s.Names {
+			if seen[name] {
+				b.errorf("%s: duplicate node %q", where, name)
+			} else if _, ok := b.f.Node(name); !ok {
+				b.errorf("%s: unknown node %q", where, name)
+			}
+			seen[name] = true
+		}
+		if len(b.errs) != before {
+			return Selector{}, false
+		}
+		return Selector{Names: s.Names}, true
 	}
+	if s.Expr == "" || s.Expr == "all" {
+		return Selector{All: true}, true
+	}
+	expr, negated := strings.CutPrefix(s.Expr, "!")
+	tag, ok := strings.CutPrefix(expr, "tag:")
+	if !ok || tag == "" {
+		b.errorf("%s: want tag:<name>, !tag:<name>, all or a list of nodes, got %q", where, s.Expr)
+		return Selector{}, false
+	}
+	if !slices.ContainsFunc(b.f.Nodes, func(n *Node) bool { return n.HasTag(tag) }) {
+		b.errorf("%s: unknown tag %q", where, tag)
+		return Selector{}, false
+	}
+	return Selector{Tag: tag, Negate: negated}, true
 }
 
 // parseDNSAddress accepts udp://, tcp://, tls://, https://, quic:// URLs

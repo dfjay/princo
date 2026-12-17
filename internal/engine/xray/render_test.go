@@ -43,6 +43,51 @@ func TestGolden(t *testing.T) {
 	}
 }
 
+func TestFRP(t *testing.T) {
+	f := fleettest.WithFRP(t, fixture, fleet.Xray)
+	data, err := New().RenderServer(f, "relay")
+	require.NoError(t, err)
+	var cfg map[string]any
+	require.NoError(t, json.Unmarshal(data, &cfg))
+	sniff := cfg["inbounds"].([]any)[0].(map[string]any)["sniffing"].(map[string]any)
+	require.Equal(t, []any{fleet.RelayIP}, sniff["ipsExcluded"])
+	require.Contains(t, cfg["routing"].(map[string]any)["rules"], map[string]any{
+		"user": []any{"bob"}, "network": "tcp", "ip": []any{fleet.RelayIP},
+		"port": "17002", "outboundTag": "relay:us",
+	})
+	obs := cfg["outbounds"].([]any)
+	hop := obs[0].(map[string]any)["settings"].(map[string]any)
+	require.Equal(t, "127.0.0.1", hop["address"])
+	require.Equal(t, 17001.0, hop["port"])
+	us, _ := f.Node("us")
+	var relay map[string]any
+	for _, ob := range obs {
+		o := ob.(map[string]any)
+		if o["tag"] == "relay:us" {
+			relay = o
+		}
+	}
+	require.Equal(t, "vless", relay["protocol"])
+	require.Equal(t, us.IncomingTunnels[0].RelayAccount().UUID, relay["settings"].(map[string]any)["id"])
+	require.Equal(t, "reality", relay["streamSettings"].(map[string]any)["security"])
+	xrayCheck(t, data)
+	us.Engine = fleet.Xray
+	data, err = New().RenderServer(f, "us")
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(data, &cfg))
+	require.Contains(t, cfg["routing"].(map[string]any)["rules"], map[string]any{"user": []any{"relay:relay"}, "outboundTag": "block"})
+	require.Contains(t, cfg["outbounds"], map[string]any{
+		"protocol": "freedom", "tag": "relay:in:listener",
+		"settings": map[string]any{
+			"redirect": "127.0.0.1:443",
+			"finalRules": []any{map[string]any{
+				"action": "allow", "network": "tcp", "ip": []any{"127.0.0.1/32"}, "port": "443",
+			}},
+		},
+	})
+	xrayCheck(t, data)
+}
+
 func TestExits(t *testing.T) {
 	f := fleettest.WithExits(t, fixture)
 	data, err := New().RenderServer(f, "fi")
@@ -162,8 +207,9 @@ nodes:
   a:
     address: a.example.com
     engine: xray
-    reality: { server_name: s.example.com, short_id: "01", public_key: x1UdIXGj0boXzk96E0ZBwNxdTvF-YwsK4XGVqVhvfFc }
-    egress: warp
+    protocols:
+      reality: { server_name: s.example.com, short_id: "01", public_key: x1UdIXGj0boXzk96E0ZBwNxdTvF-YwsK4XGVqVhvfFc }
+    exits: { default: warp }
     dns:
       servers:
         corp: { address: "udp://10.0.0.1:5353" }
@@ -174,8 +220,9 @@ nodes:
         - { match: [domain_suffix:corp.example], server: corp }
   relay:
     address: relay.example.com
-    reality: { server_name: s.example.com, short_id: "02", public_key: p }
-    egress: a
+    protocols:
+      reality: { server_name: s.example.com, short_id: "02", public_key: p }
+    exits: { default: a }
 users:
   chain-relay: { nodes: [a] }
 `))
@@ -321,15 +368,18 @@ func TestChainOverXHTTP(t *testing.T) {
 princo: v1
 defaults:
   engine: xray
-  reality: { server_name: s.example.com }
+  protocols:
+    reality: { server_name: s.example.com }
 nodes:
   exit:
     address: exit.example.com
-    reality: { short_id: "01", public_key: x1UdIXGj0boXzk96E0ZBwNxdTvF-YwsK4XGVqVhvfFc, transports: { xhttp: { path: /p, mode: stream-up } } }
+    protocols:
+      reality: { short_id: "01", public_key: x1UdIXGj0boXzk96E0ZBwNxdTvF-YwsK4XGVqVhvfFc, transports: { xhttp: { path: /p, mode: stream-up } } }
   entry:
     address: entry.example.com
-    reality: { short_id: "02", public_key: x1UdIXGj0boXzk96E0ZBwNxdTvF-YwsK4XGVqVhvfFc, transports: { tcp: {}, xhttp: { path: /q } } }
-    egress: exit
+    protocols:
+      reality: { short_id: "02", public_key: x1UdIXGj0boXzk96E0ZBwNxdTvF-YwsK4XGVqVhvfFc, transports: { tcp: {}, xhttp: { path: /q } } }
+    exits: { default: exit }
 users:
   u: { nodes: [entry] }
 client:

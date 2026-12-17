@@ -66,7 +66,7 @@ func (e *Engine) RenderClient(f *fleet.Fleet, name string, p engine.Platform, do
 		var out string
 		switch r.Action {
 		case fleet.ActionVia:
-			out = c.resolve(r.Via)
+			out = u.ResolveGroup(r.Via)
 		case fleet.ActionDirect:
 			out = "direct"
 		default:
@@ -100,7 +100,7 @@ func (e *Engine) RenderClient(f *fleet.Fleet, name string, p engine.Platform, do
 			earlierNames[support] = append(earlierNames[support], destination(names, &sets))
 		}
 	}
-	final := c.resolve(u.Client.Final)
+	final := u.ResolveGroup(u.Client.Final)
 	if support := c.ipv6(final); support != ipv6Carried {
 		refuseAAAA(support, map[string]any{})
 	}
@@ -112,7 +112,7 @@ func (e *Engine) RenderClient(f *fleet.Fleet, name string, p engine.Platform, do
 		bodies := compileMatch(r.Match, &sets)
 		switch r.Action {
 		case fleet.ActionVia:
-			rules = append(rules, withAction(bodies, map[string]any{"action": "route", "outbound": c.resolve(r.Via)})...)
+			rules = append(rules, withAction(bodies, map[string]any{"action": "route", "outbound": u.ResolveGroup(r.Via)})...)
 		case fleet.ActionDirect:
 			rules = append(rules, withAction(bodies, map[string]any{"action": "route", "outbound": "direct"})...)
 		case fleet.ActionReject:
@@ -157,7 +157,7 @@ func (e *Engine) RenderClient(f *fleet.Fleet, name string, p engine.Platform, do
 			if s.Via == "" {
 				return ""
 			}
-			return detourOf(c.resolve(s.Via))
+			return detourOf(u.ResolveGroup(s.Via))
 		}
 		first := noAAAA
 		// Its name too, or the lookup would wait on the proxy all the same:
@@ -321,30 +321,6 @@ func newClientView(f *fleet.Fleet, u *fleet.User) *clientView {
 	return c
 }
 
-func (c *clientView) group(name string) (fleet.Group, bool) {
-	i := slices.IndexFunc(c.user.Client.Groups, func(g fleet.Group) bool { return g.Name == name })
-	if i < 0 {
-		return fleet.Group{}, false
-	}
-	return c.user.Client.Groups[i], true
-}
-
-// resolve maps a group name to the outbound traffic actually takes: the
-// group's selector, or its fallback chain when the user has no members.
-func (c *clientView) resolve(name string) string {
-	for range len(c.user.Client.Groups) + 1 {
-		if name == "direct" || len(c.members[name]) > 0 {
-			return name
-		}
-		g, ok := c.group(name)
-		if !ok || g.Fallback == "" {
-			return "direct"
-		}
-		name = g.Fallback
-	}
-	return "direct"
-}
-
 // ipv4Only reports whether an outbound includes a node without IPv6.
 func (c *clientView) ipv4Only(outbound string) bool {
 	// A relay only carries the connection to the exit, whatever is in it.
@@ -358,7 +334,7 @@ func (c *clientView) ipv6(outbound string) ipv6Support {
 	if c.ipv4Only(outbound) {
 		return ipv6Missing
 	}
-	if g, _ := c.group(outbound); outbound != "direct" && !g.IncludeDirect {
+	if g, _ := c.user.Client.Group(outbound); outbound != "direct" && !g.IncludeDirect {
 		return ipv6Carried
 	}
 	switch own := c.user.Client.IPv6; {
@@ -428,6 +404,9 @@ func (c *clientView) outbounds() []any {
 			}
 			relayed[tag] = true
 			ob := realityOutbound(p.exit, dial(p.exit), p.account.UUID, tag)
+			if t := p.relay.TunnelTo(p.exit); t != nil {
+				ob["server"], ob["server_port"] = fleet.RelayIP, t.LocalPort
+			}
 			ob["detour"] = c.user.Client.Name(c.user, p.relay, dial(p.relay).Protocol())
 			out = append(out, ob)
 		}

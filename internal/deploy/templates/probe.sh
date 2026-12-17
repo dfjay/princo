@@ -22,12 +22,14 @@ if [ -e {{.LoopbackUnit}} ]; then
 	echo loopback
 fi
 [ -x {{q .Engine}} ] && echo engine
+[ -x {{q .FRP}}/frps ] && [ -x {{q .FRP}}/frpc ] && echo frp
 [ -x {{q .Lego}} ] && echo lego
 command -v openssl >/dev/null && echo openssl
-if command -v princo >/dev/null; then
-	echo "princo $(princo version | cut -d' ' -f2)"
-	if princo host --help 2>/dev/null | grep -q '^  monitor '; then
-		echo monitor
+if bin=$(command -v princo); then
+	echo "binary $bin"
+	echo "princo $("$bin" version | cut -d' ' -f2)"
+	if format=$("$bin" host format 2>/dev/null); then
+		echo "format $format"
 	fi
 fi
 {{- range .Certificates}}

@@ -52,7 +52,7 @@ func plan(t *testing.T, node string) (*host.Plan, map[string][]byte, map[string]
 func build(t *testing.T, node string) *bundle.Bundle {
 	t.Helper()
 	p, files, ruleSets := plan(t, node)
-	b, err := Build(p, files, ruleSets, Earlier{})
+	b, err := Build(p, files, ruleSets, "/usr/bin/princo", Earlier{})
 	require.NoError(t, err)
 	return b
 }
@@ -126,7 +126,7 @@ func TestBootstrap(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, site(b), "listen 127.0.0.1:8443 ssl;", "the site has its certificate")
 	// The config comes with the files it serves, as the full bundle has them.
-	full, err := Build(p, files, map[string][]byte{"geoip-ru.srs": nil, "geosite-category-ru.srs": nil}, Earlier{})
+	full, err := Build(p, files, map[string][]byte{"geoip-ru.srs": nil, "geosite-category-ru.srs": nil}, "/usr/bin/princo", Earlier{})
 	require.NoError(t, err)
 	inSite := func(f bundle.File) bool { return strings.HasPrefix(f.Path, "/var/lib/princo/files/subscription/") }
 	served := slices.DeleteFunc(slices.Clone(b.Files), func(f bundle.File) bool { return !inSite(f) })
@@ -173,14 +173,14 @@ func unitNames(b *bundle.Bundle) []string {
 
 func TestBuild_MuxRemoved(t *testing.T) {
 	p, files, ruleSets := plan(t, "us")
-	b, err := Build(p, files, ruleSets, Earlier{Stream: true})
+	b, err := Build(p, files, ruleSets, "/usr/bin/princo", Earlier{Stream: true})
 	require.NoError(t, err)
 	require.Equal(t, "# Written by princo deploy; changes here are overwritten.\n# Node us has no multiplexer.\n", string(file(t, b, StreamConf)))
 	require.Equal(t, []string{"nginx.service", "princo.service", "princo-monitor.timer"}, unitNames(b), "nginx lets go of TCP 443 first")
 	require.False(t, b.Units[0].Reload, "and is gone from it after a restart")
 
 	p, files, ruleSets = plan(t, "de")
-	b, err = Build(p, files, ruleSets, Earlier{Stream: true})
+	b, err = Build(p, files, ruleSets, "/usr/bin/princo", Earlier{Stream: true})
 	require.NoError(t, err)
 	require.Contains(t, string(file(t, b, StreamConf)), "stream {")
 	require.Equal(t, []string{"princo.service", "princo-loopback.service", "nginx.service", "princo-monitor.timer"}, unitNames(b),
@@ -189,11 +189,11 @@ func TestBuild_MuxRemoved(t *testing.T) {
 
 func TestBuild_SitesRemoved(t *testing.T) {
 	p, files, ruleSets := plan(t, "us")
-	b, err := Build(p, files, ruleSets, Earlier{})
+	b, err := Build(p, files, ruleSets, "/usr/bin/princo", Earlier{})
 	require.NoError(t, err)
 	require.Equal(t, []string{"princo.service", "princo-monitor.timer"}, unitNames(b), "no nginx for a Reality-only node")
 
-	b, err = Build(p, files, ruleSets, Earlier{Site: true})
+	b, err = Build(p, files, ruleSets, "/usr/bin/princo", Earlier{Site: true})
 	require.NoError(t, err)
 	require.Equal(t, "# Written by princo deploy; changes here are overwritten.\n# Node us serves no sites.\n", string(file(t, b, SiteConf)))
 	require.Equal(t, []string{"princo.service", "nginx.service", "princo-monitor.timer"}, unitNames(b))
@@ -203,7 +203,7 @@ func TestBuild_SitesRemoved(t *testing.T) {
 
 func TestBuild_MissingRuleSet(t *testing.T) {
 	p := &host.Plan{Node: "de", Engine: "sing-box", Config: "sing-box.json", RuleSets: []string{"geoip-ru.srs"}}
-	_, err := Build(p, map[string][]byte{"sing-box.json": nil}, nil, Earlier{})
+	_, err := Build(p, map[string][]byte{"sing-box.json": nil}, nil, "/usr/bin/princo", Earlier{})
 	require.ErrorContains(t, err, "rule set geoip-ru.srs is missing")
 }
 
@@ -215,7 +215,7 @@ func TestBuild_SiteRuleSets(t *testing.T) {
 	}
 	p := &host.Plan{Node: "fi", Engine: "xray", Config: "xray.json", RuleSets: []string{"geoip.dat"}, Subscription: site}
 	files := map[string][]byte{"xray.json": nil}
-	b, err := Build(p, files, map[string][]byte{"geoip.dat": nil, "geoip-ru.srs": nil}, Earlier{})
+	b, err := Build(p, files, map[string][]byte{"geoip.dat": nil, "geoip-ru.srs": nil}, "/usr/bin/princo", Earlier{})
 	require.NoError(t, err)
 	file(t, b, engine.RuleSetDir+"/geoip-ru.srs")
 	require.Contains(t, b.Units[0].Files, engine.RuleSetDir+"/geoip.dat")
@@ -225,7 +225,7 @@ func TestBuild_SiteRuleSets(t *testing.T) {
 	// Published elsewhere, they are neither the node's to keep nor the
 	// site's to serve.
 	site.RuleSets.URL = "https://static.example.net/princo/"
-	b, err = Build(p, files, map[string][]byte{"geoip.dat": nil}, Earlier{})
+	b, err = Build(p, files, map[string][]byte{"geoip.dat": nil}, "/usr/bin/princo", Earlier{})
 	require.NoError(t, err)
 	require.False(t, slices.ContainsFunc(b.Files, func(f bundle.File) bool { return f.Path == engine.RuleSetDir+"/geoip-ru.srs" }))
 	require.NotContains(t, string(file(t, b, SiteConf)), "/rules/")
@@ -269,7 +269,7 @@ func TestRuleSets_HTTPSRedirects(t *testing.T) {
 }
 
 func TestBuild_UnknownEngine(t *testing.T) {
-	_, err := Build(&host.Plan{Node: "de", Engine: "v2ray"}, nil, nil, Earlier{})
+	_, err := Build(&host.Plan{Node: "de", Engine: "v2ray"}, nil, nil, "/usr/bin/princo", Earlier{})
 	require.ErrorContains(t, err, "can't run engine v2ray yet")
 }
 
@@ -321,7 +321,7 @@ func TestCertbotHook_SiteKeyStaysRoots(t *testing.T) {
 // its rules, after nginx stops connecting from the clients' addresses.
 func TestBuild_LoopbackRetired(t *testing.T) {
 	p, files, ruleSets := plan(t, "us")
-	b, err := Build(p, files, ruleSets, Earlier{Stream: true, Loopback: true})
+	b, err := Build(p, files, ruleSets, "/usr/bin/princo", Earlier{Stream: true, Loopback: true})
 	require.NoError(t, err)
 	unit := string(file(t, b, LoopbackUnitFile))
 	require.Contains(t, unit, "ExecStart=/bin/sh -c 'while /usr/sbin/ip rule del pref 4430 iif lo ipproto 6 lookup 4430 2>/dev/null; do :; done;")
@@ -329,7 +329,7 @@ func TestBuild_LoopbackRetired(t *testing.T) {
 	require.NotContains(t, unit, "route replace")
 	require.Equal(t, []string{"nginx.service", "princo.service", "princo-loopback.service", "princo-monitor.timer"}, unitNames(b))
 
-	b, err = Build(p, files, ruleSets, Earlier{})
+	b, err = Build(p, files, ruleSets, "/usr/bin/princo", Earlier{})
 	require.NoError(t, err)
 	require.NotContains(t, unitNames(b), "princo-loopback.service", "a host that never had it gets none")
 }

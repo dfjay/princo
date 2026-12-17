@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -37,6 +39,21 @@ func init() {
 	os.Exit(0) // the control master and -O exit
 }
 
+func TestSSHControlBase(t *testing.T) {
+	limit := len(syscall.RawSockaddrUnix{}.Path) - len("/princo-ssh-4294967295/ctl.0123456789abcdef\x00")
+	base := "/" + strings.Repeat("a", limit-1)
+	t.Setenv("TMPDIR", base)
+	require.Equal(t, base, sshControlBase())
+	t.Setenv("TMPDIR", base+"b")
+	require.Equal(t, "/tmp", sshControlBase())
+}
+
+func TestSSHControlPathEscapesTokens(t *testing.T) {
+	s := SSH{controlDir: "/tmp/100%/%h-%q"}
+	require.Equal(t, []string{"-S", "/tmp/100%%/%%h-%%q/ctl"}, s.args())
+	require.Equal(t, "/tmp/100%/%h-%q", s.controlDir)
+}
+
 func TestSSH_Dial(t *testing.T) {
 	exe, err := os.Executable()
 	require.NoError(t, err)
@@ -53,6 +70,7 @@ func TestSSH_Dial(t *testing.T) {
 	s := &SSH{Target: "node.example.com", Stderr: io.Discard}
 	require.NoError(t, s.Open(t.Context()))
 	defer func() { _ = s.Close() }()
+	require.Equal(t, []string{"-S", filepath.Join(s.controlDir, "ctl")}, s.args())
 	client := &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return s.Dial(ctx, srv.Listener.Addr().String())

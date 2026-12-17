@@ -21,11 +21,16 @@ import (
 	"github.com/dfjay/princo/internal/engine"
 )
 
-// engineSpec is how a Debian host runs an engine, like nix/engines.nix.
-type engineSpec struct {
-	// version is the release princo deploy installs.
+// pinnedRelease is shared by the VPN engines, FRP and lego.
+type pinnedRelease struct {
 	version string
 	release release
+	root    string // defaults to engineRoot
+}
+
+// engineSpec is how a Debian host runs an engine, like nix/engines.nix.
+type engineSpec struct {
+	pinnedRelease
 	command func(bin, config, stateDir string) []string
 	check   func(bin, config string) []string
 	// environment is the engine's, as NAME=value.
@@ -42,12 +47,12 @@ type engineSpec struct {
 const engineRoot = "/usr/local/lib/princo"
 
 // dir is where the engine's release goes on the host.
-func (e engineSpec) dir() string {
-	return path.Join(engineRoot, e.release.Files[0]+"-"+e.version)
+func (e pinnedRelease) dir() string {
+	return path.Join(cmp.Or(e.root, engineRoot), e.release.Files[0]+"-"+e.version)
 }
 
 // bin is the engine's executable.
-func (e engineSpec) bin() string {
+func (e pinnedRelease) bin() string {
 	return path.Join(e.dir(), e.release.Files[0])
 }
 
@@ -75,7 +80,9 @@ func (r release) url(version, arch string) string {
 }
 
 // archive is the engine's release for a Debian architecture.
-func (e engineSpec) archive(arch string) (download, bool) { return e.release.archive(e.version, arch) }
+func (e pinnedRelease) archive(arch string) (download, bool) {
+	return e.release.archive(e.version, arch)
+}
 
 // archive is the release at version for a Debian architecture.
 func (r release) archive(version, arch string) (download, bool) {

@@ -12,14 +12,24 @@ import (
 	"slices"
 )
 
-// InstallReleases puts the whole of each engine's pinned release for a
+// The tools used to validate rendered configurations in CI.
+func configReleases() map[string]pinnedRelease {
+	releases := map[string]pinnedRelease{"frp": frp}
+	for name, e := range engines {
+		releases[name] = e.pinnedRelease
+	}
+	return releases
+}
+
+// InstallReleases puts the whole of each pinned config tool release for a
 // Debian architecture into dir, to check rendered configs on.
 func InstallReleases(ctx context.Context, client *http.Client, arch, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	for _, name := range slices.Sorted(maps.Keys(engines)) {
-		a, ok := engines[name].archive(arch)
+	tools := configReleases()
+	for _, name := range slices.Sorted(maps.Keys(tools)) {
+		a, ok := tools[name].archive(arch)
 		if !ok {
 			return fmt.Errorf("there's no %s for %s", name, arch)
 		}
@@ -40,13 +50,13 @@ func InstallReleases(ctx context.Context, client *http.Client, arch, dir string)
 	return nil
 }
 
-// ReleaseDigests downloads an engine's release, or lego's, at version for
+// ReleaseDigests downloads a pinned tool's release at version for
 // each architecture princo deploy runs it on, and returns their SHA-256s
 // to pin.
 func ReleaseDigests(ctx context.Context, client *http.Client, name, version string) (map[string]string, error) {
 	r := lego.release
 	if name != "lego" {
-		e, ok := engines[name]
+		e, ok := configReleases()[name]
 		if !ok {
 			return nil, fmt.Errorf("princo deploy can't run engine %s", name)
 		}

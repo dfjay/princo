@@ -62,9 +62,10 @@ type Warp struct {
 
 // Target is a node's TCP port to connect to.
 type Target struct {
-	Node    string `json:"node"`
-	Address string `json:"address"`
-	Port    int    `json:"port"`
+	TunnelUnit string `json:"tunnel_unit,omitempty"`
+	Node       string `json:"node"`
+	Address    string `json:"address"`
+	Port       int    `json:"port"`
 	// ServerName, when set, is the name to complete a TLS handshake with,
 	// as a client's first packets would.
 	ServerName string `json:"server_name,omitempty"`

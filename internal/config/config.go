@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 
@@ -62,37 +63,50 @@ func (c *Config) SecretMappings() []secrets.Mapping {
 // Defaults are inherited by every node. Protocol blocks here only supply
 // default values; a node enables a protocol by having its own block.
 type Defaults struct {
-	Engine    string     `yaml:"engine"`
-	ACMEEmail string     `yaml:"acme_email"`
-	Reality   *Reality   `yaml:"reality"`
-	Hysteria2 *Hysteria2 `yaml:"hysteria2"`
-	Egress    string     `yaml:"egress"`
-	DNS       *DNS       `yaml:"dns"`
-	Rules     []Rule     `yaml:"rules"`
-	Log       string     `yaml:"log"`
-	Stats     *bool      `yaml:"stats"`
+	Engine           string `yaml:"engine"`
+	ACMEEmail        string `yaml:"acme_email"`
+	ProtocolDefaults `yaml:"protocols"`
+	Exits            Ordered[Exit] `yaml:"exits"`
+	DNS              *DNS          `yaml:"dns"`
+	Rules            []Rule        `yaml:"rules"`
+	Log              string        `yaml:"log"`
+	Stats            *bool         `yaml:"stats"`
 }
 
 // Node is one server. Unset fields inherit from Defaults; Rules, when
 // present (even empty), replace the default rules entirely.
 type Node struct {
-	SSH         string          `yaml:"ssh"`
-	Address     string          `yaml:"address"`
-	Engine      string          `yaml:"engine"`
-	ACMEEmail   string          `yaml:"acme_email"`
-	Tags        []string        `yaml:"tags"`
-	IPv6        *bool           `yaml:"ipv6"`
-	Reality     *Reality        `yaml:"reality"`
-	Hysteria2   *Hysteria2      `yaml:"hysteria2"`
-	Naive       *Naive          `yaml:"naive"`
+	SSH         string   `yaml:"ssh"`
+	Address     string   `yaml:"address"`
+	Engine      string   `yaml:"engine"`
+	ACMEEmail   string   `yaml:"acme_email"`
+	Tags        []string `yaml:"tags"`
+	IPv6        *bool    `yaml:"ipv6"`
+	Protocols   `yaml:"protocols"`
 	Warp        *Warp           `yaml:"warp"`
-	Egress      string          `yaml:"egress"`
 	Exits       Ordered[Exit]   `yaml:"exits"`
+	Tunnels     Ordered[Tunnel] `yaml:"tunnels"`
 	DNS         *DNS            `yaml:"dns"`
 	Rules       []Rule          `yaml:"rules"`
 	Passthrough Ordered[string] `yaml:"passthrough"`
 	Log         string          `yaml:"log"`
 	Stats       *bool           `yaml:"stats"`
+}
+
+type ProtocolDefaults struct {
+	Reality   *Reality   `yaml:"reality"`
+	Hysteria2 *Hysteria2 `yaml:"hysteria2"`
+}
+
+type Protocols struct {
+	ProtocolDefaults `yaml:",inline"`
+	Naive            *Naive `yaml:"naive"`
+}
+
+type Tunnel struct {
+	Type       string `yaml:"type"`
+	ListenPort int    `yaml:"listen_port"`
+	LocalPort  *int   `yaml:"local_port"`
 }
 
 type Reality struct {
@@ -180,8 +194,16 @@ type Proxy struct {
 }
 
 type Exit struct {
-	Egress string    `yaml:"egress"`
-	Users  ExitUsers `yaml:"users"`
+	Via   string    `yaml:"via"`
+	Users ExitUsers `yaml:"users"`
+}
+
+func (x *Exit) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind == yaml.ScalarNode {
+		return node.Decode(&x.Via)
+	}
+	type plain Exit
+	return decodeStrict(node, (*plain)(x))
 }
 
 // ExitUsers distinguishes all from [all] (the user named all).
@@ -266,16 +288,15 @@ type Client struct {
 
 // Group is a selector in the client app over some of the user's nodes.
 type Group struct {
-	// Nodes selects members by tag: "<tag>", "!<tag>" or "all".
-	Nodes string   `yaml:"nodes"`
-	Exits []string `yaml:"exits"`
+	Nodes NodeSelector `yaml:"nodes"`
+	Exits []string     `yaml:"exits"`
 	// Relay selects, the same way, the nodes each member is also offered
 	// through.
-	Relay         string `yaml:"relay"`
-	Default       string `yaml:"default"`
-	Auto          bool   `yaml:"auto"`
-	IncludeDirect bool   `yaml:"include_direct"`
-	Fallback      string `yaml:"fallback"`
+	Relay         NodeSelector `yaml:"relay"`
+	Default       string       `yaml:"default"`
+	Auto          bool         `yaml:"auto"`
+	IncludeDirect bool         `yaml:"include_direct"`
+	Fallback      string       `yaml:"fallback"`
 }
 
 type Subscription struct {
@@ -378,14 +399,44 @@ type Channel struct {
 
 	// Via selects the nodes that can reach the channel, as a client
 	// group's nodes; the others send their reports through them.
-	Via string `yaml:"via"`
+	Via NodeSelector `yaml:"via"`
 }
 
 // Reach has the nodes From selects check that they reach the ones To
-// does: a tag, !tag or all, as a client group's nodes.
+// does, as for a client group's nodes.
 type Reach struct {
-	From string `yaml:"from"`
-	To   string `yaml:"to"`
+	From NodeSelector `yaml:"from"`
+	To   NodeSelector `yaml:"to"`
+}
+
+// NodeSelector is either a tag expression or an explicit list of node names.
+// User permissions deliberately accept only the latter.
+type NodeSelector struct {
+	Expr  string
+	Names []string
+}
+
+func (s NodeSelector) Empty() bool { return s.Expr == "" && s.Names == nil }
+
+func (s NodeSelector) String() string {
+	if s.Names != nil {
+		return fmt.Sprint(s.Names)
+	}
+	return s.Expr
+}
+
+func (s *NodeSelector) UnmarshalYAML(node *yaml.Node) error {
+	switch node.Kind {
+	case yaml.ScalarNode:
+		if strings.HasPrefix(node.Tag, "!") && !strings.HasPrefix(node.Tag, "!!") {
+			return fmt.Errorf("line %d: quote negated selectors, e.g. \"!tag:domestic\"", node.Line)
+		}
+		return node.Decode(&s.Expr)
+	case yaml.SequenceNode:
+		return node.Decode(&s.Names)
+	default:
+		return fmt.Errorf("line %d: want all, tag:<tag>, !tag:<tag> or a list of node names", node.Line)
+	}
 }
 
 // Parse decodes a princo.yaml document strictly: unknown fields anywhere

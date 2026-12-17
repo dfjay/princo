@@ -88,8 +88,9 @@ func TestSecretGen(t *testing.T) {
 nodes:
   fr:
     address: fr.example.com
-    reality: { server_name: www.example.com, short_id: "01" }
-    egress: warp
+    protocols:
+      reality: { server_name: www.example.com, short_id: "01" }
+    exits: { default: warp }
 users:
   alice: {}
   bob: { uuid: 11111111-2222-4333-8444-555555555555 }
@@ -98,7 +99,7 @@ users:
 	_, stderr, err := runIn(t, dir, "secret", "gen")
 	require.NoError(t, err)
 	require.Contains(t, stderr, "nodes/fr/warp/private_key: missing; it comes from outside princo")
-	require.Contains(t, stderr, "nodes.fr.reality.public_key: add it to princo.yaml: ")
+	require.Contains(t, stderr, "nodes.fr.protocols.reality.public_key: add it to princo.yaml: ")
 	require.Regexp(t, `^[0-9a-f-]{36}$`, secretGet(t, dir, "users/alice"))
 	require.NotEmpty(t, secretGet(t, dir, "nodes/fr/reality"))
 
@@ -121,19 +122,21 @@ func TestGenerateNamedChain(t *testing.T) {
 	path, _, _ := newSecretFixture(t)
 	dir := filepath.Dir(path)
 	require.NoError(t, os.WriteFile(path, []byte(`princo: v1
-defaults: { reality: { server_name: www.example.com, short_id: abcd } }
+defaults: { protocols: { reality: { server_name: www.example.com, short_id: abcd } } }
 nodes:
   de:
     address: de.example.com
-    reality: { public_key: de }
-    egress: fr
+    protocols:
+      reality: { public_key: de }
     exits:
-      home: { egress: fr:home, users: all }
+      default: fr
+      home: { via: fr:home, users: all }
   fr:
     address: fr.example.com
-    reality: { public_key: fr }
+    protocols:
+      reality: { public_key: fr }
     exits:
-      home: { egress: proxy:home, users: all }
+      home: { via: proxy:home, users: all }
 proxies:
   home: { type: http, address: home.example.com:3128 }
 users:
@@ -219,7 +222,7 @@ func TestRemoveExitUser(t *testing.T) {
 	path := filepath.Join(dir, "princo.yaml")
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	data = bytes.Replace(data, []byte("  nl:\n"), []byte("  nl:\n    exits: { test: { egress: direct, users: [alice] } }\n"), 1)
+	data = bytes.Replace(data, []byte("  nl:\n"), []byte("  nl:\n    exits: { test: { via: direct, users: [alice] } }\n"), 1)
 	require.NoError(t, os.WriteFile(path, data, 0o600))
 	before := secretGet(t, dir, "users/alice")
 	_, _, err = runIn(t, dir, "user", "remove", "alice")
@@ -256,8 +259,8 @@ func TestSecretGen_SharedRealityKey(t *testing.T) {
 	dir := filepath.Dir(configPath)
 	require.NoError(t, os.WriteFile(configPath, []byte(`princo: v1
 nodes:
-  a: { address: a.example.com, reality: { server_name: www.example.com, short_id: "01", public_key: x, private_key: !secret keys/r } }
-  b: { address: b.example.com, reality: { server_name: www.example.com, short_id: "01", public_key: y, private_key: !secret keys/r } }
+  a: { address: a.example.com, protocols: { reality: { server_name: www.example.com, short_id: "01", public_key: x, private_key: !secret keys/r } } }
+  b: { address: b.example.com, protocols: { reality: { server_name: www.example.com, short_id: "01", public_key: y, private_key: !secret keys/r } } }
 `), 0o644))
 	_, _, err := runIn(t, dir, "secret", "gen", "keys/r")
 	require.NoError(t, err)
@@ -294,11 +297,12 @@ func TestSecretGen_KeepsKeyWhenPublicKeyCantBeSet(t *testing.T) {
 nodes:
   fr:
     address: fr.example.com
-    reality:
-      server_name: www.example.com
-      short_id: "01"
-      public_key: |-
-        old
+    protocols:
+      reality:
+        server_name: www.example.com
+        short_id: "01"
+        public_key: |-
+          old
 `
 	require.NoError(t, os.WriteFile(configPath, []byte(cfg), 0o644))
 	_, _, err := runIn(t, dir, "secret", "gen", "nodes/fr/reality")

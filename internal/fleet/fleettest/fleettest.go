@@ -36,24 +36,24 @@ nodes:
       - { match: [port:25], action: reject }
       - { match: [port:80], action: direct }
     exits: &exits
-      home: { egress: proxy:home, users: [alice] }
-      secure: { egress: proxy:tls, users: all }
-      plain: { egress: proxy:plain, users: all }
-      normal: { egress: direct, users: all }
-      warp: { egress: warp, users: all }
+      home: { via: proxy:home, users: [alice] }
+      secure: { via: proxy:tls, users: all }
+      plain: { via: proxy:plain, users: all }
+      normal: { via: direct, users: all }
+      warp: { via: warp, users: all }
   fi:
     rules: *rules
     exits:
       <<: *exits
-      via-de: { egress: de:warp, users: all }
+      via-de: { via: de:warp, users: all }
   us:
-    egress: proxy:home
+    exits: { default: proxy:home }
   relay:
-    egress: direct
     exits:
-      upstream: { egress: de, users: all }
-      de-home: { egress: de:home, users: [alice] }
-      fi-home: { egress: fi:home, users: [alice] }
+      default: direct
+      upstream: { via: de, users: all }
+      de-home: { via: de:home, users: [alice] }
+      fi-home: { via: fi:home, users: [alice] }
 users:
   alice: { nodes: [de, fi, relay] }
   bob: { nodes: [de, us, relay] }
@@ -64,6 +64,20 @@ client:
       auto: false
       default: de/reality:home@relay
     paid: { exits: [home], fallback: select }
+`)
+}
+
+// WithFRP connects relay to de (a chain behind the mux) and us (a
+// client relay); the entry can run either engine.
+func WithFRP(t *testing.T, dir, engine string) *fleet.Fleet {
+	t.Helper()
+	return load(t, dir, `princo: v1
+nodes:
+  relay:
+    engine: `+engine+`
+    tunnels:
+      us: { type: frp, listen_port: 7002, local_port: 17002 }
+      de: { type: frp, listen_port: 7001, local_port: 17001 }
 `)
 }
 

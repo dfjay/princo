@@ -18,12 +18,13 @@ func (e *Engine) RenderServer(f *fleet.Fleet, name string) ([]byte, error) {
 	if err := checkServer(n); err != nil {
 		return nil, err
 	}
+	relays := engine.RelayRoutes(n)
 	var sets ruleSets
 	cfg := map[string]any{
 		"log":          renderLog(n.Log),
 		"experimental": map[string]any{"cache_file": map[string]any{"enabled": true}},
 		"inbounds":     serverInbounds(f, n),
-		"outbounds":    serverOutbounds(f, n),
+		"outbounds":    serverOutbounds(f, n, relays),
 	}
 	if n.DNS != nil {
 		// The node's own lookups, the REALITY handshake target's among them,
@@ -57,6 +58,21 @@ func (e *Engine) RenderServer(f *fleet.Fleet, name string) ([]byte, error) {
 	// The monitor's reports come first, their domains unresolved: this
 	// node's DNS may lie about a channel it can't reach.
 	rules := monitorRoutes(n)
+	for _, r := range relays.Rules {
+		if r.Reject {
+			rules = append(rules, map[string]any{"auth_user": r.Users, "action": "reject"})
+			continue
+		}
+		rule := map[string]any{
+			"auth_user": r.Users, "network": "tcp", "ip_cidr": fleet.RelayIP + "/32", "port": r.Port,
+			"action": "route", "outbound": r.Outbound,
+		}
+		if r.Outbound == engine.RelayListener {
+			rule["outbound"] = "direct"
+			rule["override_address"], rule["override_port"] = "127.0.0.1", n.RealityPort()
+		}
+		rules = append(rules, rule)
+	}
 	// Other nodes' reports leave directly: a stalled WARP, or a chain back
 	// to their node, would keep them in.
 	reporters := engine.MonitorAccounts(f, n)
@@ -123,7 +139,7 @@ func serverInbounds(f *fleet.Fleet, n *fleet.Node) []any {
 			"type":        "vless",
 			"tag":         "vless-reality-in",
 			"listen":      "::",
-			"listen_port": 443,
+			"listen_port": n.RealityPort(),
 			"users":       accounts,
 			"tls": map[string]any{
 				"enabled":     true,
@@ -140,7 +156,7 @@ func serverInbounds(f *fleet.Fleet, n *fleet.Node) []any {
 			in["transport"] = tr
 		}
 		if n.Mux() {
-			behindMux(in, engine.MuxRealityPort)
+			in["bind_interface"] = engine.LoopbackInterface
 		}
 		out = append(out, in)
 	}
@@ -229,18 +245,26 @@ func serverTLS(f *fleet.Fleet, domain string) map[string]any {
 	}
 }
 
-func serverOutbounds(f *fleet.Fleet, n *fleet.Node) []any {
+func serverOutbounds(f *fleet.Fleet, n *fleet.Node, relays engine.Relays) []any {
+	hop := func(up *fleet.Node, uuid, tag string) map[string]any {
+		ob := realityOutbound(up, dial(up), uuid, tag)
+		ob["server"], ob["server_port"] = n.HopAddress(up)
+		return ob
+	}
 	var out []any
 	for _, e := range n.Egresses() {
 		switch e.Kind {
 		case fleet.EgressNode:
-			out = append(out, realityOutbound(e.Node, dial(e.Node), e.Chain.UUID, engine.EgressTag(n, e)))
+			out = append(out, hop(e.Node, e.Chain.UUID, engine.EgressTag(n, e)))
 		case fleet.EgressProxy:
 			out = append(out, proxyOutbound(e.Proxy, engine.EgressTag(n, e)))
 		}
 	}
+	for _, r := range relays.Hops {
+		out = append(out, hop(r.Upstream, r.UUID, r.Tag))
+	}
 	for _, up := range n.MonitorVia {
-		out = append(out, realityOutbound(up, dial(up), n.MonitorUUID, engine.MonitorTag(up)))
+		out = append(out, hop(up, n.MonitorUUID, engine.MonitorTag(up)))
 	}
 	direct := map[string]any{"type": "direct", "tag": "direct"}
 	if n.DNS != nil {

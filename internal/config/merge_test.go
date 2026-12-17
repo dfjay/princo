@@ -18,7 +18,7 @@ defaults:
     - { action: sniff }
     - { match: [port:25], action: reject }
 nodes:
-  fr: { ssh: gandi, hysteria2: { obfs: salamander } }
+  fr: { ssh: gandi, protocols: { hysteria2: { obfs: salamander } } }
   us: { ssh: linode }
 users:
   alice: {}
@@ -33,7 +33,8 @@ nodes:
   us: { address: us.example.com }
   fr:
     address: fr.example.com
-    hysteria2: { masquerade: https://example.com }
+    protocols:
+      hysteria2: { masquerade: https://example.com }
   ru: { address: ru.example.com }
 users:
   bob: { nodes: [fr] }
@@ -102,12 +103,13 @@ secrets:
 
 func TestMerge_NullKeepsEarlierValue(t *testing.T) {
 	cfg, err := Merge([]File{
-		{Path: "a.yaml", Data: []byte("princo: v1\nusers:\n  alice: {}\ndefaults:\n  egress: warp\n")},
-		{Path: "b.yaml", Data: []byte("princo: v1\nusers:\ndefaults:\n  egress: ~\n")},
+		{Path: "a.yaml", Data: []byte("princo: v1\nusers:\n  alice: {}\ndefaults:\n  exits: { default: warp }\n")},
+		{Path: "b.yaml", Data: []byte("princo: v1\nusers:\ndefaults:\n  exits: { default: ~ }\n")},
 	})
 	require.NoError(t, err)
 	require.Equal(t, []string{"alice"}, cfg.Users.Keys())
-	require.Equal(t, "warp", cfg.Defaults.Egress)
+	x, _ := cfg.Defaults.Exits.Get("default")
+	require.Equal(t, "warp", x.Via)
 }
 
 func TestMerge_ResolvesAliasesPerFile(t *testing.T) {
@@ -127,10 +129,10 @@ nodes:
 func TestMerge_FlattensMergeKeysPerFile(t *testing.T) {
 	cfg, err := Merge([]File{
 		{Path: "a.yaml", Data: []byte(`princo: v1
-defaults: { acme_email: old@example.com, egress: warp }
+defaults: { acme_email: old@example.com, exits: { default: warp } }
 nodes:
-  fr: { <<: { engine: xray, egress: direct }, address: fr.example.com }
-  us: { <<: [{ address: us.example.com, engine: xray }, { engine: sing-box }], egress: warp }
+  fr: { <<: { engine: xray, exits: { default: direct } }, address: fr.example.com }
+  us: { <<: [{ address: us.example.com, engine: xray }, { engine: sing-box }], exits: { default: warp } }
 `)},
 		{Path: "b.yaml", Data: []byte(`princo: v1
 defaults: { <<: { acme_email: new@example.com } }
@@ -140,15 +142,18 @@ nodes:
 	})
 	require.NoError(t, err)
 	require.Equal(t, "new@example.com", cfg.Defaults.ACMEEmail, "a merge key in a later file still overrides")
-	require.Equal(t, "warp", cfg.Defaults.Egress)
+	x, _ := cfg.Defaults.Exits.Get("default")
+	require.Equal(t, "warp", x.Via)
 	fr, _ := cfg.Nodes.Get("fr")
 	require.Equal(t, "sing-box", fr.Engine)
-	require.Equal(t, "direct", fr.Egress)
+	x, _ = fr.Exits.Get("default")
+	require.Equal(t, "direct", x.Via)
 	require.Equal(t, "fr.example.com", fr.Address)
 	us, _ := cfg.Nodes.Get("us")
 	require.Equal(t, "us.example.com", us.Address)
 	require.Equal(t, "xray", us.Engine, "earlier merged mappings win over later ones")
-	require.Equal(t, "warp", us.Egress, "a mapping's own key wins over merged ones")
+	x, _ = us.Exits.Get("default")
+	require.Equal(t, "warp", x.Via, "a mapping's own key wins over merged ones")
 }
 
 func TestMerge_NullSecretWithoutEarlierMapping(t *testing.T) {
@@ -172,6 +177,6 @@ func TestMerge_UserClient(t *testing.T) {
 	c, err := cfg.UserClient("router")
 	require.NoError(t, err)
 	sel, _ := c.Groups.Get("select")
-	require.Equal(t, Group{Nodes: "all", Auto: true}, sel)
+	require.Equal(t, Group{Nodes: NodeSelector{Expr: "all"}, Auto: true}, sel)
 	require.Equal(t, "select", c.Final)
 }

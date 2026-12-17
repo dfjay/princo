@@ -36,19 +36,22 @@ func conventionalSecrets() map[string]any {
 func TestBuild_DefaultsAndConventions(t *testing.T) {
 	f, err := build(t, `
 defaults:
-  reality: { server_name: www.example.com }
-  egress: warp
+  protocols:
+    reality: { server_name: www.example.com }
+  exits: { default: warp }
   rules:
     - { match: [port:25], action: reject }
 nodes:
   a:
     address: a.example.com
-    reality: { short_id: "01", public_key: pub-a }
-    hysteria2: {}
+    protocols:
+      reality: { short_id: "01", public_key: pub-a }
+      hysteria2: {}
   b:
     address: b.example.com
-    reality: { server_name: www.other.com, short_id: "02", public_key: pub-b }
-    egress: direct
+    protocols:
+      reality: { server_name: www.other.com, short_id: "02", public_key: pub-b }
+    exits: { default: direct }
     rules: []
 users:
   u: {}
@@ -79,8 +82,8 @@ users:
 func TestBuild_Chain(t *testing.T) {
 	f, err := build(t, `
 nodes:
-  a: { address: a.example.com, reality: { server_name: s, short_id: "1", public_key: p }, egress: b }
-  b: { address: b.example.com, reality: { server_name: s, short_id: "2", public_key: p } }
+  a: { address: a.example.com, protocols: { reality: { server_name: s, short_id: "1", public_key: p } }, exits: { default: b } }
+  b: { address: b.example.com, protocols: { reality: { server_name: s, short_id: "2", public_key: p } } }
 users:
   u: {}
 `, conventionalSecrets())
@@ -97,22 +100,25 @@ func TestBuild_ReportsEveryProblem(t *testing.T) {
 nodes:
   a:
     address: a.example.com
-    reality: { server_name: s, short_id: "1", public_key: p }
-    egress: b
+    protocols:
+      reality: { server_name: s, short_id: "1", public_key: p }
+    exits: { default: b }
   b:
     address: b.example.com
-    reality: { server_name: s, short_id: "2", public_key: p }
-    egress: a
+    protocols:
+      reality: { server_name: s, short_id: "2", public_key: p }
+    exits: { default: a }
     rules:
       - { match: [geosite], action: reject }
       - { match: [port:25], action: drop }
   c:
-    naive: {}
+    protocols:
+      naive: {}
 users:
   u: { nodes: [a, nope] }
 client:
   groups:
-    g: { nodes: x, fallback: missing }
+    g: { nodes: tag:x, fallback: missing }
   rules:
     - { match: [geoip:ru], via: other }
   final: nowhere
@@ -122,8 +128,8 @@ subscription: { node: zz }
 		"chain loops back",
 		`nodes.b.rules[0]: match "geosite": want kind:value`,
 		`nodes.b.rules[1].action: want one of direct, reject, sniff, got "drop"`,
-		"nodes.c.naive: domain is required",
-		"nodes.b.egress: resolve !secret nodes/b/chain",
+		"nodes.c.protocols.naive: domain is required",
+		"nodes.b.exits.default: resolve !secret nodes/b/chain",
 		`users.u.nodes: unknown node "nope"`,
 		`client.groups.g.fallback: want direct or another group, got "missing"`,
 		`client.rules[0].via: unknown group "other"`,
@@ -139,8 +145,8 @@ func TestBuild_Names(t *testing.T) {
 	values["users"].(map[string]any)["Bad.User"] = "uuid"
 	_, err := build(t, `
 nodes:
-  a: { address: a.example.com, reality: { server_name: s, short_id: "01", public_key: p } }
-  "../b": { address: b.example.com, naive: { domain: b.example.com } }
+  a: { address: a.example.com, protocols: { reality: { server_name: s, short_id: "01", public_key: p } } }
+  "../b": { address: b.example.com, protocols: { naive: { domain: b.example.com } } }
 users:
   u: {}
   Bad.User: {}
@@ -185,28 +191,33 @@ func TestParseDNSAddress(t *testing.T) {
 func TestBuild_Transports(t *testing.T) {
 	f, err := build(t, `
 defaults:
-  reality:
-    server_name: s
-    transports:
-      grpc: { service_name: shared }
-      xhttp: { path: /shared }
+  protocols:
+    reality:
+      server_name: s
+      transports:
+        grpc: { service_name: shared }
+        xhttp: { path: /shared }
 nodes:
   a:
     address: a.example.com
     engine: xray
-    reality: { short_id: "1", public_key: p, transports: { tcp: {}, xhttp: {} } }
+    protocols:
+      reality: { short_id: "1", public_key: p, transports: { tcp: {}, xhttp: {} } }
   b:
     address: b.example.com
-    reality: { short_id: "2", public_key: p, transports: { grpc: {} } }
-    egress: a
+    protocols:
+      reality: { short_id: "2", public_key: p, transports: { grpc: {} } }
+    exits: { default: a }
   c:
     address: c.example.com
     engine: xray
-    reality: { short_id: "3", public_key: p, transports: { xhttp: { path: /own, mode: stream-one } } }
-    egress: b
+    protocols:
+      reality: { short_id: "3", public_key: p, transports: { xhttp: { path: /own, mode: stream-one } } }
+    exits: { default: b }
   d:
     address: d.example.com
-    reality: { short_id: "4", public_key: p }
+    protocols:
+      reality: { short_id: "4", public_key: p }
 users:
   u: {}
 `, map[string]any{
@@ -251,59 +262,67 @@ func TestBuild_TransportLimits(t *testing.T) {
 nodes:
   a:
     address: a.example.com
-    reality: { server_name: s, short_id: "1", public_key: p, transports: { xhttp: { path: /p } } }
+    protocols:
+      reality: { server_name: s, short_id: "1", public_key: p, transports: { xhttp: { path: /p } } }
   b:
     address: b.example.com
-    reality: { server_name: s, short_id: "2", public_key: p, transports: { tcp: {}, grpc: { service_name: g } } }
+    protocols:
+      reality: { server_name: s, short_id: "2", public_key: p, transports: { tcp: {}, grpc: { service_name: g } } }
   c:
     address: c.example.com
     engine: xray
-    reality: { server_name: s, short_id: "3", public_key: p, transports: { tcp: {}, grpc: { service_name: g } } }
+    protocols:
+      reality: { server_name: s, short_id: "3", public_key: p, transports: { tcp: {}, grpc: { service_name: g } } }
   d:
     address: d.example.com
     engine: xray
-    reality: { server_name: s, short_id: "4", public_key: p, transports: { grpc: {}, xhttp: { path: "/bad path", mode: fast } } }
+    protocols:
+      reality: { server_name: s, short_id: "4", public_key: p, transports: { grpc: {}, xhttp: { path: "/bad path", mode: fast } } }
   e:
     address: e.example.com
-    reality: { server_name: s, short_id: "5", public_key: p, transports: {} }
+    protocols:
+      reality: { server_name: s, short_id: "5", public_key: p, transports: {} }
   h:
     address: h.example.com
-    reality: { server_name: s, short_id: "8", public_key: p }
-    egress: e
+    protocols:
+      reality: { server_name: s, short_id: "8", public_key: p }
+    exits: { default: e }
   f:
     address: f.example.com
     engine: xray
     tags: [only-xhttp]
-    reality: { server_name: s, short_id: "6", public_key: p, transports: { xhttp: { path: /p } } }
+    protocols:
+      reality: { server_name: s, short_id: "6", public_key: p, transports: { xhttp: { path: /p } } }
   g:
     address: g.example.com
-    reality: { server_name: s, short_id: "7", public_key: p }
-    egress: f
+    protocols:
+      reality: { server_name: s, short_id: "7", public_key: p }
+    exits: { default: f }
 users:
   u: {}
 client:
   groups:
-    proxy: { relay: only-xhttp }
+    proxy: { relay: tag:only-xhttp }
 monitor:
   notify:
-    ops: { type: telegram, via: only-xhttp }
+    ops: { type: telegram, via: tag:only-xhttp }
 `, map[string]any{})
 	for _, want := range []string{
-		"nodes.a.reality.transports.xhttp: engine sing-box doesn't serve it",
-		"nodes.b.reality.transports: engine sing-box serves one transport at a time",
-		"nodes.c.reality.transports: engine xray serves one transport at a time, or tcp with xhttp",
-		`nodes.d.reality.transports.grpc.service_name: want a name such as a1b2c3 (letters, digits, ., _, ~, -), got ""`,
-		`nodes.d.reality.transports.xhttp.path: want a path such as /a1b2c3`,
-		`nodes.d.reality.transports.xhttp.mode: want one of auto, packet-up, stream-up, stream-one, got "fast"`,
-		"nodes.d.reality.transports: engine xray serves one transport at a time, or tcp with xhttp",
-		"nodes.e.reality.transports: enable at least one transport (tcp, grpc, xhttp)",
-		"nodes.g.egress: engine sing-box can't connect to chain upstream f, which serves reality over xhttp alone",
-		"client.groups.proxy.relay: no node with reality over a transport the profiles speak matches only-xhttp",
+		"nodes.a.protocols.reality.transports.xhttp: engine sing-box doesn't serve it",
+		"nodes.b.protocols.reality.transports: engine sing-box serves one transport at a time",
+		"nodes.c.protocols.reality.transports: engine xray serves one transport at a time, or tcp with xhttp",
+		`nodes.d.protocols.reality.transports.grpc.service_name: want a name such as a1b2c3 (letters, digits, ., _, ~, -), got ""`,
+		`nodes.d.protocols.reality.transports.xhttp.path: want a path such as /a1b2c3`,
+		`nodes.d.protocols.reality.transports.xhttp.mode: want one of auto, packet-up, stream-up, stream-one, got "fast"`,
+		"nodes.d.protocols.reality.transports: engine xray serves one transport at a time, or tcp with xhttp",
+		"nodes.e.protocols.reality.transports: enable at least one transport (tcp, grpc, xhttp)",
+		"nodes.g.exits.default: engine sing-box can't connect to chain upstream f, which serves reality over xhttp alone",
+		"client.groups.proxy.relay: no node with reality over a transport the profiles speak matches tag:only-xhttp",
 		"monitor.notify.ops.via: engine sing-box of node g speaks no reality transport of the nodes it selects",
 	} {
 		require.ErrorContains(t, err, want)
 	}
-	require.NotContains(t, err.Error(), "nodes.f.reality.transports", "xray serves XHTTP alone too")
+	require.NotContains(t, err.Error(), "nodes.f.protocols.reality.transports", "xray serves XHTTP alone too")
 	require.NotContains(t, err.Error(), "upstream e", "a node without transports is reported once")
 }
 
@@ -316,18 +335,20 @@ func TestBuild_ChainLoopThroughRefusedHop(t *testing.T) {
 nodes:
   a:
     address: a.example.com
-    reality: { server_name: s, short_id: "1", public_key: p }
-    egress: b
+    protocols:
+      reality: { server_name: s, short_id: "1", public_key: p }
+    exits: { default: b }
   b:
     address: b.example.com
     engine: xray
-    reality: { server_name: s, short_id: "2", public_key: p, transports: { xhttp: { path: /p } } }
-    egress: a
+    protocols:
+      reality: { server_name: s, short_id: "2", public_key: p, transports: { xhttp: { path: /p } } }
+    exits: { default: a }
 users:
   u: {}
 `, map[string]any{})
-	require.ErrorContains(t, err, "nodes.a.egress: engine sing-box can't connect to chain upstream b")
-	require.ErrorContains(t, err, "nodes.a.egress: chain loops back to a")
+	require.ErrorContains(t, err, "nodes.a.exits.default: engine sing-box can't connect to chain upstream b")
+	require.ErrorContains(t, err, "nodes.a.exits.default: chain loops back to a")
 }
 
 func TestBuild_UnusableGroups(t *testing.T) {
@@ -338,35 +359,37 @@ nodes:
     address: a.example.com
     engine: xray
     tags: [x]
-    reality: { server_name: s, short_id: "1", public_key: p, transports: { xhttp: { path: /p } } }
+    protocols:
+      reality: { server_name: s, short_id: "1", public_key: p, transports: { xhttp: { path: /p } } }
   b:
     address: b.example.com
-    reality: { server_name: s, short_id: "2", public_key: p }
+    protocols:
+      reality: { server_name: s, short_id: "2", public_key: p }
 users:
   u: { nodes: ` + nodes + ` }
 client:
   groups:
     proxy: ` + group + `
-    other: { nodes: none }
+    other: { nodes: [b] }
   final: proxy
 `
 	}
 	_, err := build(t, cfg("[a]", "{}"), conventionalSecrets())
-	require.ErrorContains(t, err, "users.u: group proxy has only nodes the profile can't use (a), which serve no protocol sing-box speaks, and would go direct")
+	require.ErrorContains(t, err, "users.u: group proxy has only nodes the profile can't use (a), which serve no protocol sing-box speaks")
 	require.NotContains(t, err.Error(), "group other", "no nodes at all is the fallback's case, as before")
 
 	// A fallback has to lead somewhere: other has no nodes of u's either.
-	for _, group := range []string{"{ fallback: other }", "{ fallback: loop }\n    loop: { nodes: none, fallback: proxy }"} {
+	for _, group := range []string{"{ fallback: other }", "{ fallback: loop }\n    loop: { nodes: [b], fallback: proxy }"} {
 		_, err := build(t, cfg("[a]", group), conventionalSecrets())
 		require.ErrorContains(t, err, "users.u: group proxy has only nodes the profile can't use (a)", group)
 	}
 
 	for name, ok := range map[string]string{
 		"another node":      cfg("[a, b]", "{}"),
-		"to a usable group": cfg("[a, b]", "{ nodes: x, fallback: rest }\n    rest: { nodes: \"!x\" }"),
-		"to direct, later":  cfg("[a]", "{ fallback: mid }\n    mid: { nodes: none, fallback: direct }"),
+		"to a usable group": cfg("[a, b]", "{ nodes: tag:x, fallback: rest }\n    rest: { nodes: \"!tag:x\" }"),
+		"to direct, later":  cfg("[a]", "{ fallback: mid }\n    mid: { nodes: [b], fallback: direct }"),
 		"asked for":         cfg("[a]", "{ fallback: direct }"),
-		"not in the group":  cfg("[a]", "{ nodes: \"!x\" }"),
+		"not in the group":  cfg("[a]", "{ nodes: \"!tag:x\", fallback: direct }"),
 		// b serves Hysteria2 alone: the group has it to offer.
 		"hysteria2 instead": strings.Replace(cfg("[a, b]", "{}"), `reality: { server_name: s, short_id: "2", public_key: p }`, "hysteria2: { masquerade: https://example.com }", 1),
 	} {
@@ -383,10 +406,12 @@ func TestBuild_Label(t *testing.T) {
 nodes:
   a:
     address: a.example.com
-    reality: { server_name: s, short_id: "1", public_key: p, transports: { grpc: { service_name: g } } }
+    protocols:
+      reality: { server_name: s, short_id: "1", public_key: p, transports: { grpc: { service_name: g } } }
   b:
     address: b.example.com
-    reality: { server_name: s, short_id: "2", public_key: p }
+    protocols:
+      reality: { server_name: s, short_id: "2", public_key: p }
 users:
   u: {}
   v: {}
@@ -422,7 +447,7 @@ client:
 		"  groups: { proxy: { default: c/reality } }\n":                          `"c/reality" names no node`,
 		"  groups: { proxy: { default: a/reality } }\n":                          `"a/reality" is no protocol node a offers profiles (reality-grpc)`,
 		"  groups: { proxy: { default: b/naive } }\n":                            `"b/naive" is no protocol node b offers profiles (reality)`,
-		"  groups: { proxy: { nodes: none, default: b/reality } }\n":             `"b/reality" is of a node the group's nodes leave out`,
+		"  groups: { proxy: { nodes: [a], default: b/reality } }\n":              `"b/reality" is of a node the group's nodes leave out`,
 		"  groups: { proxy: { default: a/reality-grpc@b } }\n":                   `"a/reality-grpc@b" is through a node the group's relay leaves out`,
 		"  groups: { proxy: { relay: all, default: a/reality-grpc@nowhere } }\n": `"a/reality-grpc@nowhere" names no relay node`,
 		"  groups: { proxy: { relay: all, default: b/reality@b } }\n":            `"b/reality@b" is through the node itself`,
@@ -454,16 +479,18 @@ nodes:
     address: fr.example.com
     engine: xray
     tags: [x]
-    reality: { server_name: s, short_id: "1", public_key: p, transports: { tcp: {}, xhttp: { path: /p } } }
+    protocols:
+      reality: { server_name: s, short_id: "1", public_key: p, transports: { tcp: {}, xhttp: { path: /p } } }
   xhttp-fr:
     address: b.example.com
-    reality: { server_name: s, short_id: "2", public_key: p }
+    protocols:
+      reality: { server_name: s, short_id: "2", public_key: p }
 users:
 ` + users + `
 client:
   label: "` + label + `"
   groups:
-    fr-reality: { nodes: "!x" }
+    fr-reality: { nodes: "!tag:x" }
     all: {}
 `
 	}
@@ -497,11 +524,13 @@ client:
 func TestBuild_Hysteria2Obfs(t *testing.T) {
 	f, err := build(t, `
 defaults:
-  hysteria2: { obfs: salamander }
+  protocols:
+    hysteria2: { obfs: salamander }
 nodes:
   a:
     address: a.example.com
-    hysteria2: {}
+    protocols:
+      hysteria2: {}
 users:
   u: {}
 `, conventionalSecrets())
@@ -511,10 +540,11 @@ users:
 
 	f, err = build(t, `
 defaults:
-  hysteria2: { obfs: salamander, masquerade: https://example.com, obfs_password: !secret shared/hysteria2_obfs }
+  protocols:
+    hysteria2: { obfs: salamander, masquerade: https://example.com, obfs_password: !secret shared/hysteria2_obfs }
 nodes:
-  a: { address: a.example.com, hysteria2: {} }
-  b: { address: b.example.com, hysteria2: { obfs: none } }
+  a: { address: a.example.com, protocols: { hysteria2: {} } }
+  b: { address: b.example.com, protocols: { hysteria2: { obfs: none } } }
 users:
   u: {}
 `, conventionalSecrets())
@@ -526,18 +556,18 @@ users:
 
 	_, err = build(t, `
 nodes:
-  a: { address: a.example.com, hysteria2: { obfs: salamander, masquerade: https://example.com } }
-  b: { address: b.example.com, hysteria2: { obfs: brutal } }
-  c: { address: c.example.com, hysteria2: { masquerade: https://example.com, obfs_password: x } }
-  d: { address: d.example.com, hysteria2: {} }
-  e: { address: 203.0.113.9, hysteria2: { masquerade: https://example.com } }
+  a: { address: a.example.com, protocols: { hysteria2: { obfs: salamander, masquerade: https://example.com } } }
+  b: { address: b.example.com, protocols: { hysteria2: { obfs: brutal } } }
+  c: { address: c.example.com, protocols: { hysteria2: { masquerade: https://example.com, obfs_password: x } } }
+  d: { address: d.example.com, protocols: { hysteria2: {} } }
+  e: { address: 203.0.113.9, protocols: { hysteria2: { masquerade: https://example.com } } }
 `, conventionalSecrets())
 	for _, want := range []string{
-		"nodes.a.hysteria2.masquerade: has no effect with obfs",
-		`nodes.b.hysteria2.obfs: want none, salamander or gecko, got "brutal"`,
-		"nodes.c.hysteria2.obfs_password: needs obfs",
-		"nodes.d.hysteria2: masquerade is required",
-		"nodes.e.hysteria2: needs address to be a domain",
+		"nodes.a.protocols.hysteria2.masquerade: has no effect with obfs",
+		`nodes.b.protocols.hysteria2.obfs: want none, salamander or gecko, got "brutal"`,
+		"nodes.c.protocols.hysteria2.obfs_password: needs obfs",
+		"nodes.d.protocols.hysteria2: masquerade is required",
+		"nodes.e.protocols.hysteria2: needs address to be a domain",
 	} {
 		require.ErrorContains(t, err, want)
 	}
@@ -548,7 +578,8 @@ func TestBuild_ProtocolNeedsSniff(t *testing.T) {
 nodes:
   a:
     address: a.example.com
-    reality: { server_name: s, short_id: "1", public_key: p }
+    protocols:
+      reality: { server_name: s, short_id: "1", public_key: p }
     rules:
       - { match: [protocol:bittorrent], action: reject }
       - { action: sniff }
@@ -567,8 +598,9 @@ func TestBuild_WarpReserved(t *testing.T) {
 nodes:
   a:
     address: a.example.com
-    reality: { server_name: s, short_id: "1", public_key: p }
-    egress: warp
+    protocols:
+      reality: { server_name: s, short_id: "1", public_key: p }
+    exits: { default: warp }
     warp: { reserved: [1, 256] }
 users:
   u: {}
@@ -582,8 +614,9 @@ func TestBuild_WarpEndpoint(t *testing.T) {
 nodes:
   a:
     address: a.example.com
-    reality: { server_name: s, short_id: "1", public_key: p }
-    egress: warp
+    protocols:
+      reality: { server_name: s, short_id: "1", public_key: p }
+    exits: { default: warp }
     warp: ` + warp + `
 users:
   u: {}
@@ -606,11 +639,13 @@ func TestBuild_EngineLimits(t *testing.T) {
 nodes:
   a:
     address: a.example.com
-    reality: { server_name: s, short_id: "1", public_key: p }
+    protocols:
+      reality: { server_name: s, short_id: "1", public_key: p }
   b:
     address: b.example.com
     engine: xray
-    hysteria2: { masquerade: https://example.com }
+    protocols:
+      hysteria2: { masquerade: https://example.com }
     dns:
       servers: { dot: { address: tls://1.1.1.1 } }
       final: dot
@@ -620,12 +655,13 @@ nodes:
       - { match: [network:icmp], action: reject }
   c:
     engine: v2ray
-    naive: { domain: c.example.com }
+    protocols:
+      naive: { domain: c.example.com }
 users:
   u: {}
 `, conventionalSecrets())
 	for _, want := range []string{
-		"nodes.b.hysteria2: engine xray doesn't serve it",
+		"nodes.b.protocols.hysteria2: engine xray doesn't serve it",
 		"nodes.b.dns.servers.dot: xray has no DNS over TLS",
 		"nodes.b.rules[0]: xray doesn't route ICMP",
 		"nodes.b.dns.rules[0].server: required",
@@ -638,7 +674,7 @@ users:
 func TestBuild_GroupAuto(t *testing.T) {
 	f, err := build(t, `
 nodes:
-  a: { address: a.example.com, reality: { server_name: s, short_id: "1", public_key: p } }
+  a: { address: a.example.com, protocols: { reality: { server_name: s, short_id: "1", public_key: p } } }
 users:
   u: {}
 client:
@@ -651,7 +687,7 @@ client:
 
 	_, err = build(t, `
 nodes:
-  a: { address: a.example.com, reality: { server_name: s, short_id: "1", public_key: p } }
+  a: { address: a.example.com, protocols: { reality: { server_name: s, short_id: "1", public_key: p } } }
 users:
   u: {}
 client:
@@ -669,17 +705,17 @@ func TestBuild_GroupRelay(t *testing.T) {
 	src := func(relay string) string {
 		return `
 nodes:
-  a: { address: a.example.com, reality: { server_name: s, short_id: "1", public_key: p } }
-  b: { address: b.example.com, tags: [near], reality: { server_name: s, short_id: "1", public_key: p } }
+  a: { address: a.example.com, protocols: { reality: { server_name: s, short_id: "1", public_key: p } } }
+  b: { address: b.example.com, tags: [near], protocols: { reality: { server_name: s, short_id: "1", public_key: p } } }
 users:
   u: {}
 client:
   groups:
-    proxy: { nodes: "!near", relay: ` + relay + ` }
+    proxy: { nodes: "!tag:near", relay: ` + relay + ` }
   final: proxy
 `
 	}
-	f, err := build(t, src("near"), conventionalSecrets())
+	f, err := build(t, src("tag:near"), conventionalSecrets())
 	require.NoError(t, err)
 	a, _ := f.Node("a")
 	b, _ := f.Node("b")
@@ -687,11 +723,11 @@ client:
 	require.False(t, f.Client.Groups[0].Relay.Matches(a))
 
 	_, err = build(t, src(`"!"`), conventionalSecrets())
-	require.ErrorContains(t, err, `client.groups.proxy.relay: want <tag>, !<tag> or all, got "!"`)
-	_, err = build(t, src("nowhere"), conventionalSecrets())
-	require.ErrorContains(t, err, "client.groups.proxy.relay: no node with reality over a transport the profiles speak matches nowhere")
+	require.ErrorContains(t, err, `client.groups.proxy.relay: want tag:<name>, !tag:<name>, all or a list of nodes, got "!"`)
+	_, err = build(t, src("tag:nowhere"), conventionalSecrets())
+	require.ErrorContains(t, err, "client.groups.proxy.relay: unknown tag \"nowhere\"")
 
-	f, err = build(t, strings.Replace(src("near"), ", relay: near", "", 1), conventionalSecrets())
+	f, err = build(t, strings.Replace(src("tag:near"), ", relay: tag:near", "", 1), conventionalSecrets())
 	require.NoError(t, err)
 	require.Nil(t, f.Client.Groups[0].Relay)
 }
@@ -699,7 +735,7 @@ client:
 func TestBuild_ClientProtocolWithoutGroups(t *testing.T) {
 	_, err := build(t, `
 nodes:
-  a: { address: a.example.com, reality: { server_name: s, short_id: "1", public_key: p } }
+  a: { address: a.example.com, protocols: { reality: { server_name: s, short_id: "1", public_key: p } } }
 users:
   u: {}
 client:
@@ -737,11 +773,13 @@ defaults: { ` + defaults + ` }
 nodes:
   a:
     address: a.example.com
-    reality: { server_name: s, short_id: "1", public_key: p }
+    protocols:
+      reality: { server_name: s, short_id: "1", public_key: p }
     ` + node + `
   b:
     address: b.example.com
-    reality: { server_name: s, short_id: "2", public_key: p }
+    protocols:
+      reality: { server_name: s, short_id: "2", public_key: p }
 users:
   u: {}
 client: { ` + client + ` }
@@ -769,7 +807,7 @@ func TestBuild_UserClient(t *testing.T) {
 	src := func(router string) string {
 		return `
 nodes:
-  a: { address: a.example.com, reality: { server_name: s, short_id: "1", public_key: p } }
+  a: { address: a.example.com, protocols: { reality: { server_name: s, short_id: "1", public_key: p } } }
 users:
   u: {}
   r: { client: ` + router + ` }
@@ -802,7 +840,7 @@ func TestBuild_UserClient_EveryOverrideChecked(t *testing.T) {
 	values["users"].(map[string]any)["v"] = "uuid-v"
 	_, err := build(t, `
 nodes:
-  a: { address: a.example.com, reality: { server_name: s, short_id: "1", public_key: p } }
+  a: { address: a.example.com, protocols: { reality: { server_name: s, short_id: "1", public_key: p } } }
 users:
   u: { client: { final: nowhere } }
   v: { client: { final: nowhere } }
@@ -814,7 +852,7 @@ users:
 func TestBuild_UserClient_BrokenClient(t *testing.T) {
 	_, err := build(t, `
 nodes:
-  a: { address: a.example.com, reality: { server_name: s, short_id: "1", public_key: p } }
+  a: { address: a.example.com, protocols: { reality: { server_name: s, short_id: "1", public_key: p } } }
 users:
   u: { client: { log: verbose } }
 client:
@@ -827,21 +865,21 @@ client:
 
 func TestBuild_RealityTarget(t *testing.T) {
 	node := func(reality, extra string) string {
-		return "nodes:\n  a:\n    address: a.example.com\n    reality: { server_name: s.example.com, short_id: \"1\", public_key: p" + reality + " }\n" + extra
+		return "nodes:\n  a:\n    address: a.example.com\n    protocols:\n      reality: { server_name: s.example.com, short_id: \"1\", public_key: p" + reality + " }\n" + extra
 	}
 	f, err := build(t, node("", ""), conventionalSecrets())
 	require.NoError(t, err)
 	require.Equal(t, "s.example.com", f.Nodes[0].Reality.TargetHost, "the server name by default")
 	require.Equal(t, 443, f.Nodes[0].Reality.TargetPort)
 
-	f, err = build(t, "defaults: { reality: { target: 127.0.0.1:8443 } }\n"+node("", ""), conventionalSecrets())
+	f, err = build(t, "defaults: { protocols: { reality: { target: 127.0.0.1:8443 } } }\n"+node("", ""), conventionalSecrets())
 	require.NoError(t, err)
 	require.Equal(t, "127.0.0.1", f.Nodes[0].Reality.TargetHost, "from defaults")
 	require.Equal(t, 8443, f.Nodes[0].Reality.TargetPort)
 
 	for _, bad := range []string{"127.0.0.1", "127.0.0.1:0", "127.0.0.1:99999", ":8443", "bad_host:443"} {
 		_, err = build(t, node(", target: \""+bad+"\"", ""), conventionalSecrets())
-		require.ErrorContains(t, err, `nodes.a.reality.target: want host:port, e.g. 127.0.0.1:8443, got "`+bad+`"`)
+		require.ErrorContains(t, err, `nodes.a.protocols.reality.target: want host:port, e.g. 127.0.0.1:8443, got "`+bad+`"`)
 	}
 	label := strings.Repeat("a", 63)
 	edge := strings.Join([]string{label, label, label, strings.Repeat("a", 61)}, ".") // 253 characters
@@ -849,11 +887,11 @@ func TestBuild_RealityTarget(t *testing.T) {
 	require.NoError(t, err, "DNS allows 253 characters")
 	long := strings.Join([]string{label, label, label, label}, ".") // 255 characters
 	_, err = build(t, node(", target: \""+long+":443\"", ""), conventionalSecrets())
-	require.ErrorContains(t, err, "nodes.a.reality.target: want host:port", "longer than DNS allows")
+	require.ErrorContains(t, err, "nodes.a.protocols.reality.target: want host:port", "longer than DNS allows")
 }
 
 func TestBuild_RealityTargetLoopsBack(t *testing.T) {
-	mux := "    naive: { domain: n.example.com }\n"
+	mux := "      naive: { domain: n.example.com }\n"
 	for target, extra := range map[string]string{
 		"127.0.0.1:443":     "",
 		"[::1]:443":         "",
@@ -863,15 +901,15 @@ func TestBuild_RealityTargetLoopsBack(t *testing.T) {
 		"127.0.0.1:8444":    mux,
 		"a.example.com:443": mux,
 	} {
-		_, err := build(t, "nodes:\n  a:\n    address: a.example.com\n    reality: { server_name: s.example.com, short_id: \"1\", public_key: p, target: \""+target+"\" }\n"+extra, conventionalSecrets())
-		require.ErrorContains(t, err, "nodes.a.reality.target: "+target+" is the node's own Reality listener", target)
+		_, err := build(t, "nodes:\n  a:\n    address: a.example.com\n    protocols:\n      reality: { server_name: s.example.com, short_id: \"1\", public_key: p, target: \""+target+"\" }\n"+extra, conventionalSecrets())
+		require.ErrorContains(t, err, "nodes.a.protocols.reality.target: "+target+" is the node's own Reality listener", target)
 	}
 	for target, extra := range map[string]string{
 		"127.0.0.1:8444":    "",
 		"127.0.0.1:8443":    mux,
 		"b.example.com:443": mux,
 	} {
-		_, err := build(t, "nodes:\n  a:\n    address: a.example.com\n    reality: { server_name: s.example.com, short_id: \"1\", public_key: p, target: \""+target+"\" }\n"+extra, conventionalSecrets())
+		_, err := build(t, "nodes:\n  a:\n    address: a.example.com\n    protocols:\n      reality: { server_name: s.example.com, short_id: \"1\", public_key: p, target: \""+target+"\" }\n"+extra, conventionalSecrets())
 		require.NoError(t, err, target)
 	}
 }
@@ -879,32 +917,33 @@ func TestBuild_RealityTargetLoopsBack(t *testing.T) {
 func TestBuild_RealityNameTakenByMux(t *testing.T) {
 	for taken, extra := range map[string]string{
 		"passthrough; drop that entry and set reality.target to 127.0.0.1:8443": "    passthrough: { S.Example.com: 127.0.0.1:8443 }\n",
-		"naive; give one of them another name":                                  "    naive: { domain: s.example.com }\n",
+		"naive; give one of them another name":                                  "      naive: { domain: s.example.com }\n",
 		"the subscription site; give one of them another name":                  "subscription: { node: a, domains: [s.example.com] }\n",
 	} {
-		_, err := build(t, "nodes:\n  a:\n    address: a.example.com\n    reality: { server_name: s.example.com, short_id: \"1\", public_key: p }\n"+extra, conventionalSecrets())
-		require.ErrorContains(t, err, "nodes.a.reality.server_name: the multiplexer sends s.example.com to "+taken, taken)
+		_, err := build(t, "nodes:\n  a:\n    address: a.example.com\n    protocols:\n      reality: { server_name: s.example.com, short_id: \"1\", public_key: p }\n"+extra, conventionalSecrets())
+		require.ErrorContains(t, err, "nodes.a.protocols.reality.server_name: the multiplexer sends s.example.com to "+taken, taken)
 	}
 
 	_, err := build(t, `
 nodes:
   a:
     address: a.example.com
-    reality: { server_name: a.example.com, short_id: "1", public_key: p, target: 127.0.0.1:8443 }
+    protocols:
+      reality: { server_name: a.example.com, short_id: "1", public_key: p, target: 127.0.0.1:8443 }
     passthrough: { site.example.com: 127.0.0.1:8443 }
 `, conventionalSecrets())
 	require.NoError(t, err, "self-steal: the node's own name, its site behind")
 }
 
 func TestBuild_SubscriptionDomains(t *testing.T) {
-	const node = "nodes:\n  a:\n    address: a.example.com\n    reality: { server_name: s.example.com, short_id: \"1\", public_key: p }\n"
+	const node = "nodes:\n  a:\n    address: a.example.com\n    protocols:\n      reality: { server_name: s.example.com, short_id: \"1\", public_key: p }\n"
 	f, err := build(t, node+"subscription: { node: a, domains: [New.example.com, old.example.org] }\n", conventionalSecrets())
 	require.NoError(t, err)
 	require.Equal(t, []string{"new.example.com", "old.example.org"}, f.Subscription.Domains)
 	require.Equal(t, "new.example.com", f.Subscription.Domain())
 
 	_, err = build(t, node+"subscription: { node: a, domains: [new.example.com, S.example.com] }\n", conventionalSecrets())
-	require.ErrorContains(t, err, "nodes.a.reality.server_name: the multiplexer sends s.example.com to the subscription site", "every domain takes its name in the multiplexer")
+	require.ErrorContains(t, err, "nodes.a.protocols.reality.server_name: the multiplexer sends s.example.com to the subscription site", "every domain takes its name in the multiplexer")
 
 	_, err = build(t, node+"subscription: { node: a }\n", conventionalSecrets())
 	require.ErrorContains(t, err, "subscription.domains: required")
@@ -926,16 +965,16 @@ func TestBuild_SubscriptionDomains(t *testing.T) {
 	require.ErrorContains(t, err, "subscription.domains[1]: old.example.org: nodes.a.passthrough sends it to 127.0.0.1:9443")
 
 	// Nor to the site and to Naive, though the two may share a certificate.
-	_, err = build(t, node+"    naive: { domain: Shop.example.com }\n"+
+	_, err = build(t, node+"      naive: { domain: Shop.example.com }\n"+
 		"subscription: { node: a, domains: [shop.example.com] }\n", conventionalSecrets())
-	require.ErrorContains(t, err, "subscription.domains[0]: shop.example.com: nodes.a.naive.domain takes it to Naive; give one of them another name")
+	require.ErrorContains(t, err, "subscription.domains[0]: shop.example.com: nodes.a.protocols.naive.domain takes it to Naive; give one of them another name")
 }
 
 // Profiles get their rule sets from the site, as its domain is reached,
 // or from where subscription.rule_sets says, and that way.
 func TestBuild_SubscriptionRuleSets(t *testing.T) {
 	const nodes = "nodes:\n" +
-		"  a:\n    address: a.example.com\n    reality: { server_name: s.example.com, short_id: \"1\", public_key: p }\n"
+		"  a:\n    address: a.example.com\n    protocols:\n      reality: { server_name: s.example.com, short_id: \"1\", public_key: p }\n"
 	site := func(ruleSets string) string {
 		return nodes + "subscription:\n  node: a\n  domains: [{ name: Direct.example.com, fetch: direct }, proxied.example.com]\n" + ruleSets
 	}
@@ -1007,8 +1046,8 @@ func TestBuild_SubscriptionRuleSets(t *testing.T) {
 func TestBuild_SubscriptionFetch(t *testing.T) {
 	nodes := func(siteAddress, target string) string {
 		return "nodes:\n" +
-			"  a:\n    address: " + siteAddress + "\n    reality: { server_name: s.example.com, short_id: \"1\", public_key: p }\n" +
-			"  b:\n    address: b.example.ru\n    reality: { server_name: r.example.ru, short_id: \"2\", public_key: p }\n" +
+			"  a:\n    address: " + siteAddress + "\n    protocols:\n      reality: { server_name: s.example.com, short_id: \"1\", public_key: p }\n" +
+			"  b:\n    address: b.example.ru\n    protocols:\n      reality: { server_name: r.example.ru, short_id: \"2\", public_key: p }\n" +
 			"    passthrough: { Relayed.example.com: \"" + target + "\" }\n"
 	}
 	const domains = "subscription: { node: a, domains: [own.example.com, relayed.example.com] }\n"
@@ -1062,10 +1101,12 @@ defaults: { stats: true }
 nodes:
   a:
     address: a.example.com
-    reality: { server_name: s.example.com, short_id: "1", public_key: p }
+    protocols:
+      reality: { server_name: s.example.com, short_id: "1", public_key: p }
   b:
     address: b.example.com
-    reality: { server_name: s.example.com, short_id: "1", public_key: p }
+    protocols:
+      reality: { server_name: s.example.com, short_id: "1", public_key: p }
     stats: false
 `, values)
 	require.NoError(t, err)
@@ -1075,7 +1116,7 @@ nodes:
 	b, _ := f.Node("b")
 	require.False(t, b.Stats, "a node's own stats: false wins")
 
-	cfg, err := config.Parse([]byte("princo: v1\nnodes:\n  a:\n    address: a.example.com\n    reality: {}\n    stats: true\n"))
+	cfg, err := config.Parse([]byte("princo: v1\nnodes:\n  a:\n    address: a.example.com\n    protocols:\n      reality: {}\n    stats: true\n"))
 	require.NoError(t, err)
 	require.Contains(t, Secrets(cfg), SecretUse{Path: "nodes/a/api", Field: "nodes.a.stats", Kind: SecretPassword},
 		"princo secret gen makes it")
@@ -1085,12 +1126,13 @@ nodes:
   a:
     engine: xray
     address: a.example.com
-    reality: { server_name: s.example.com, short_id: "1", public_key: p }
+    protocols:
+      reality: { server_name: s.example.com, short_id: "1", public_key: p }
     stats: true
 `, values)
 	require.ErrorContains(t, err, "nodes.a.stats: engine xray doesn't report connections; only sing-box does")
 
 	values["nodes"].(map[string]any)["a"].(map[string]any)["api"] = ""
-	_, err = build(t, "nodes:\n  a:\n    address: a.example.com\n    reality: { server_name: s.example.com, short_id: \"1\", public_key: p }\n    stats: true\n", values)
+	_, err = build(t, "nodes:\n  a:\n    address: a.example.com\n    protocols:\n      reality: { server_name: s.example.com, short_id: \"1\", public_key: p }\n    stats: true\n", values)
 	require.ErrorContains(t, err, "nodes.a.stats: the secret nodes/a/api is empty")
 }

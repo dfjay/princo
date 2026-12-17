@@ -468,6 +468,37 @@ func TestRun_Reach(t *testing.T) {
 	require.Equal(t, []string{"princo node us\n🟢 Node fi is reachable again, after 2m"}, h.run())
 }
 
+func TestRun_TunnelSeparateFromDirect(t *testing.T) {
+	site := httptest.NewTLSServer(http.NotFoundHandler())
+	defer site.Close()
+	p := site.Listener.Addr().(*net.TCPAddr).Port
+	h := newHarness(t, &Config{Reach: []Target{
+		{Node: "de", Address: "127.0.0.1", Port: p, ServerName: "www.example.com"},
+		{Node: "de", Address: "127.0.0.1", Port: 0, ServerName: "www.example.com", TunnelUnit: "princo-frps-de.service"},
+	}})
+	h.m.Active = func(context.Context, string) error { return nil }
+	h.run()
+	sent := h.run()
+	require.Len(t, sent, 1)
+	require.Contains(t, sent[0], "FRP service/TLS check for de failed")
+	h.m.Config.Reach[1].Port = p
+	h.run()
+	require.Equal(t, []string{"princo node us\n🟢 FRP service/TLS check for de passes again, after 2m"}, h.run())
+}
+
+func TestInactiveTunnelWithReachableSocket(t *testing.T) {
+	site := httptest.NewTLSServer(http.NotFoundHandler())
+	defer site.Close()
+	h := newHarness(t, &Config{})
+	h.m.Active = func(_ context.Context, unit string) error {
+		require.Equal(t, "princo-frps-de.service", unit)
+		return errors.New("inactive")
+	}
+	r := h.m.checkReach(t.Context(), Target{Node: "de", Address: "127.0.0.1", Port: site.Listener.Addr().(*net.TCPAddr).Port, ServerName: "www.example.com", TunnelUnit: "princo-frps-de.service"})
+	require.False(t, r.ok)
+	require.Contains(t, r.detail, "isn't running")
+}
+
 // A check that is gone, with its node, leaves the state without a word.
 func TestRun_ForgetsRemovedChecks(t *testing.T) {
 	h := newHarness(t, &Config{Reach: []Target{{Node: "us", Address: "127.0.0.1", Port: 1}}})

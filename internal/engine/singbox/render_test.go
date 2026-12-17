@@ -73,6 +73,42 @@ func golden(t *testing.T, name string, got []byte) {
 	require.JSONEq(t, string(want), string(got))
 }
 
+func TestFRP(t *testing.T) {
+	f := fleettest.WithFRP(t, fixture, fleet.SingBox)
+	e := New()
+	us, _ := f.Node("us")
+	cfg := renderJSON(t, e.RenderServer, f, "relay")
+	out := outboundsByTag(t, cfg)
+	require.Equal(t, "127.0.0.1", out["de/reality"]["server"])
+	require.Equal(t, 17001.0, out["de/reality"]["server_port"])
+	require.Equal(t, 17002.0, out["monitor:us"]["server_port"])
+	require.Contains(t, cfg["route"].(map[string]any)["rules"], map[string]any{
+		"auth_user": []any{"bob"}, "network": "tcp", "ip_cidr": fleet.RelayIP + "/32", "port": 17002.0,
+		"action": "route", "outbound": "relay:us",
+	})
+	hop := out["relay:us"]
+	require.Equal(t, "vless", hop["type"])
+	require.Equal(t, 17002.0, hop["server_port"])
+	require.Equal(t, us.IncomingTunnels[0].RelayAccount().UUID, hop["uuid"])
+	require.Equal(t, us.Reality.PublicKey, hop["tls"].(map[string]any)["reality"].(map[string]any)["public_key"])
+	receiver := renderJSON(t, e.RenderServer, f, "us")
+	rules := receiver["route"].(map[string]any)["rules"].([]any)
+	require.Contains(t, rules, map[string]any{"auth_user": []any{"relay:relay"}, "action": "reject"})
+	require.Contains(t, rules, map[string]any{
+		"auth_user": []any{"relay:relay"}, "network": "tcp", "ip_cidr": fleet.RelayIP + "/32", "port": 17002.0,
+		"action": "route", "outbound": "direct", "override_address": "127.0.0.1", "override_port": 443.0,
+	})
+	profile := outboundsByTag(t, renderJSON(t, client(e, engine.AnyPlatform), f, "bob"))
+	straight, relay := profile["us-reality"], profile["us-reality@relay"]
+	require.Equal(t, us.Address, straight["server"])
+	require.Equal(t, fleet.RelayIP, relay["server"])
+	require.Equal(t, 17002.0, relay["server_port"])
+	require.Equal(t, "relay-reality", relay["detour"])
+	for _, field := range []string{"uuid", "tls", "flow"} {
+		require.Equal(t, straight[field], relay[field])
+	}
+}
+
 func TestChain(t *testing.T) {
 	f := fleettest.Load(t, fixture)
 	e := New()
@@ -164,7 +200,7 @@ func TestMux(t *testing.T) {
 		cfg := renderJSON(t, e.RenderServer, f, node)
 		return cfg["inbounds"].([]any)[0].(map[string]any)["listen_port"]
 	}
-	require.EqualValues(t, engine.MuxRealityPort, listenPort("de"), "de shares 443 with naive and a site")
+	require.EqualValues(t, fleet.MuxRealityPort, listenPort("de"), "de shares 443 with naive and a site")
 	require.EqualValues(t, 443, listenPort("us"), "us has only reality")
 }
 
@@ -404,6 +440,12 @@ func TestSingBoxCheck(t *testing.T) {
 			check(t, renderJSON(t, e.RenderServer, f, name))
 		}
 		check(t, renderJSON(t, client(e, engine.AnyPlatform), f, "alice"))
+	})
+	t.Run("frp", func(t *testing.T) {
+		f := fleettest.WithFRP(t, fixture, fleet.SingBox)
+		check(t, renderJSON(t, e.RenderServer, f, "relay"))
+		check(t, renderJSON(t, e.RenderServer, f, "us"))
+		check(t, renderJSON(t, client(e, engine.AnyPlatform), f, "bob"))
 	})
 	t.Run("client-relayed", func(t *testing.T) {
 		check(t, renderJSON(t, func(f *fleet.Fleet, user string) ([]byte, error) {

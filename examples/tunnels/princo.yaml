@@ -1,0 +1,38 @@
+# Two ways through the same reverse tunnel. Replace the addresses and
+# server names, then run princo secret gen to fill in the public keys.
+princo: v1
+
+nodes:
+  ru:
+    address: ru.example.com
+    tags: [domestic]
+    protocols:
+      reality:
+        server_name: www.example.org
+        short_id: ad18e739
+        public_key: <public key>
+    exits:
+      default: nl
+    # Allow TCP 7001 only from nl in both the host and provider firewalls.
+    tunnels:
+      nl: { type: frp, listen_port: 7001 }
+
+  nl:
+    address: nl.example.com
+    protocols:
+      reality:
+        server_name: www.example.net
+        short_id: 3c76eab2
+        public_key: <public key>
+
+users:
+  alice: { nodes: [ru, nl] }
+  bob: { nodes: [ru] }
+
+client:
+  groups:
+    # Both users get ru-reality: the server forwards their traffic to nl.
+    entry: { nodes: [ru] }
+    # Only Alice can log in to nl herself, directly or inside ru-reality.
+    abroad: { nodes: [nl], relay: tag:domestic, fallback: entry }
+  final: entry
