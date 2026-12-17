@@ -60,6 +60,13 @@ func (h *Host) disable(ctx context.Context, u Unit, prior *retiredService) error
 	// companion service whose definition the bundle also manages.
 	if base, ok := strings.CutSuffix(u.Name, ".timer"); ok && slices.Contains(u.Files, systemdDir+base+".service") {
 		job := base + ".service"
+		// An interrupted retirement may have removed the stopped job's
+		// definition before removing the timer. It has no UnitFileState.
+		if _, err := h.Root.Lstat(rel(systemdDir + job)); errors.Is(err, fs.ErrNotExist) {
+			return nil
+		} else if err != nil {
+			return err
+		}
 		if prior != nil {
 			status, err := h.status(ctx, job)
 			if err != nil {

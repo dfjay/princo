@@ -189,8 +189,10 @@ func (h *Host) Apply(ctx context.Context, b *Bundle) ([]Change, error) {
 		if err != nil {
 			return nil, errors.Join(err, undo(nil, nil))
 		}
-		retired = append(retired, retiredService{Unit: u, serviceStatus: status})
-		if err := h.disable(ctx, u, &retired[len(retired)-1]); err != nil {
+		prior := retiredService{Unit: u, serviceStatus: status}
+		err = h.disable(ctx, u, &prior)
+		retired = append(retired, prior)
+		if err != nil {
 			return nil, errors.Join(err, undo(nil, nil))
 		}
 	}

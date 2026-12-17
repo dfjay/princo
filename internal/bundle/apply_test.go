@@ -510,6 +510,27 @@ func TestRetireTimer(t *testing.T) {
 	}
 }
 
+func TestResumePartiallyRemovedTimer(t *testing.T) {
+	h := newFakeHost(t)
+	b := timerBundle()
+	_, err := h.Apply(t.Context(), b)
+	require.NoError(t, err)
+	st := b.inventory()
+	st.Pending = true
+	require.NoError(t, h.saveState(st))
+	require.NoError(t, h.remove(systemdDir+"job.service"))
+	h.status = func(_ context.Context, name string) (serviceStatus, error) {
+		require.Equal(t, "job.timer", name)
+		return serviceStatus{}, nil
+	}
+	h.calls = nil
+	_, err = h.Apply(t.Context(), node("new", ""))
+	require.NoError(t, err)
+	require.Contains(t, h.calls, "systemctl disable --now --quiet job.timer")
+	require.NotContains(t, h.calls, "systemctl stop --quiet job.service")
+	require.False(t, h.exists(systemdDir+"job.timer"))
+}
+
 func TestUntrackedTimerRequiresStagedRemoval(t *testing.T) {
 	h := newFakeHost(t)
 	b := timerBundle()
