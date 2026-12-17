@@ -139,7 +139,7 @@ users:
       ipv6: false
 client:
   groups:
-    select: { nodes: "!domestic", default: first }
+    select: { nodes: "!tag:domestic", default: first }
     ru-select: { nodes: tag:domestic }
   rules:
     - { match: [port:25], action: reject }
@@ -155,7 +155,7 @@ client:
 	require.NoError(t, err)
 	require.Equal(t, []string{"select", "ru-select"}, router.Groups.Keys())
 	sel, _ := router.Groups.Get("select")
-	require.Equal(t, Group{Nodes: NodeSelector{Expr: "!domestic"}, Default: "auto", Auto: true}, sel)
+	require.Equal(t, Group{Nodes: NodeSelector{Expr: "!tag:domestic"}, Default: "auto", Auto: true}, sel)
 	require.Equal(t, []Rule{{Action: "sniff"}}, router.Rules, "lists are replaced")
 	require.Equal(t, "select", router.Final)
 	require.Nil(t, alice.IPv6, "left to the profile")
