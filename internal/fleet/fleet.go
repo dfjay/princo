@@ -576,6 +576,34 @@ type Client struct {
 	IPv6 *bool
 }
 
+func (c *Client) Group(name string) (Group, bool) {
+	for _, g := range c.Groups {
+		if g.Name == name {
+			return g, true
+		}
+	}
+	return Group{}, false
+}
+
+// ResolveGroup follows fallbacks for this user. An empty result means
+// there is no route; Build rejects references to such groups.
+func (u *User) ResolveGroup(name string) string {
+	for range len(u.Client.Groups) + 1 {
+		if name == "direct" {
+			return name
+		}
+		g, ok := u.Client.Group(name)
+		if !ok {
+			break
+		}
+		if hasMembers(u, g) {
+			return name
+		}
+		name = g.Fallback
+	}
+	return ""
+}
+
 // DefaultLabel names a node's protocol as fr-reality-grpc.
 const DefaultLabel = "{node}-{protocol}"
 

@@ -10,31 +10,10 @@ try the [two-node tunnel](../examples/tunnels/princo.yaml), or explore the
 Unknown YAML fields are errors. After parsing, princo checks references and
 settings together and reports the validation problems it finds in one pass.
 
-[Upgrade](#upgrading-an-existing-v1-file) · [Defaults](#defaults) · [Nodes](#nodesname) · [Users](#usersname) ·
+[Defaults](#defaults) · [Nodes](#nodesname) · [Users](#usersname) ·
 [Client profiles](#client) · [Rules](#rules) · [Rule data](#rule_data) ·
 [DNS](#dns) · [Engines](#engines) · [Subscriptions](#subscription) ·
 [Monitor](#monitor) · [Secrets](#secrets) · [Several files](#several-files)
-
-## Upgrading an existing v1 file
-
-Keep `princo: v1`. Both spellings below work in the same fleet and in
-overlays. Update one file at a time and check it with `princo plan --node nl`.
-There is no conversion step. Secret paths and chain login IDs stay the same.
-An empty legacy `egress` inherits the default; omit `exits.default` to do
-the same with the current syntax.
-
-| Earlier v1 | Current v1 |
-| --- | --- |
-| `reality`, `hysteria2`, `naive` on a node | `protocols.<name>` |
-| `egress: nl` | `exits: { default: nl }` |
-| `exits.us.egress` | `exits.us.via` |
-| `frp.nl: { bind_port: 7001, proxy_port: 17001 }` | `tunnels.nl: { type: frp, listen_port: 7001, local_port: 17001 }` |
-| `domestic`, `"!domestic"` as selectors | `tag:domestic`, `"!tag:domestic"` |
-
-The protocol and primary exit changes also apply to `defaults`. Do not
-specify both spellings of a field in one mapping. Each file is normalized
-before [merging](#several-files). For existing tunnels, review the
-[relay access rule](#tunnels) before deploying.
 
 ## File structure
 
@@ -382,8 +361,7 @@ the actual VLESS login, not just the TLS probe, before migrating a route.
 For relay-only use add `tunnels` to the relay without changing its
 `exits.default`. **Relay access requires access to both nodes.** Any user
 allowed on both can use the tunnel even when no group shows the relay.
-Changing a group changes presentation, not server permissions. This differs
-from the original FRP implementation, which also required group membership.
+Changing a group changes presentation, not server permissions.
 
 Refresh relayed profiles after adding a tunnel or changing its local port.
 They send a reserved destination (`192.0.2.1:local_port`) inside the entry
@@ -639,11 +617,14 @@ notification channels (`via`) use the same selectors:
 
 A selector filters nodes, not their order. A user's `nodes` list still
 determines profile order and permissions; it takes literal names only.
-Leave it out to allow every node. Bare scalar tags are still accepted:
-`nodes: nl` means the tag `nl`, whereas `nodes: [nl]` means the node.
-For compatibility an existing literal tag named `tag:europe` takes precedence
-over the shorthand for `europe` (also when negated). Avoid naming a tag
-with the `tag:` prefix.
+Leave it out to allow every node. Write `[nl]` to select the node or
+`tag:nl` to select a tag. Bare names and unknown tags are errors, including
+in negated selectors. A tag is matched literally after the first `tag:`.
+
+When a user's final route, routing rule or DNS server refers to a group,
+that user needs an accessible member or a fallback chain that leads to
+one. To permit direct traffic instead, explicitly set `fallback: direct`.
+An unused empty group is omitted from the profile.
 
 ### `client.groups.<name>`
 

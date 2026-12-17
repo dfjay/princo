@@ -15,20 +15,23 @@ const exitConfig = `
 proxies:
   home: { type: socks5, address: home.example.com:1080 }
 defaults:
-  reality: { server_name: www.example.com, short_id: abcd }
+  protocols:
+    reality: { server_name: www.example.com, short_id: abcd }
 nodes:
   a:
     address: a.example.com
-    reality: { public_key: pub-a }
+    protocols:
+      reality: { public_key: pub-a }
     exits:
-      us: { egress: proxy:home, users: [u] }
-      fast: { egress: warp, users: all }
-      hop: { egress: b, users: all }
+      us: { via: proxy:home, users: [u] }
+      fast: { via: warp, users: all }
+      hop: { via: b, users: all }
   b:
     address: b.example.com
-    reality: { public_key: pub-b }
+    protocols:
+      reality: { public_key: pub-b }
     exits:
-      us: { egress: proxy:home, users: [u] }
+      us: { via: proxy:home, users: [u] }
 users:
   u: {}
   v: { uuid: other }
@@ -94,7 +97,7 @@ func TestExitErrors(t *testing.T) {
 		{"[default, us, fast]", "[us]", "no accessible exits"},
 		{"[default, us, fast]", "[default]", "group doesn't offer"},
 		{"[default, us, fast]", "[us, us]", "duplicate exit"},
-		{"egress: b", "egress: a", "can't chain to itself"},
+		{"via: b", "via: a", "can't chain to itself"},
 	} {
 		t.Run(tc.replacement, func(t *testing.T) {
 			_, err := build(t, strings.Replace(exitConfig, tc.old, tc.replacement, 1), conventionalSecrets())
@@ -106,21 +109,23 @@ func TestExitErrors(t *testing.T) {
 
 func TestNamedChainPaths(t *testing.T) {
 	cfg, err := config.Parse([]byte(`princo: v1
-defaults: { reality: { server_name: www.example.com, short_id: abcd } }
+defaults: { protocols: { reality: { server_name: www.example.com, short_id: abcd } } }
 nodes:
   a:
     address: a.example.com
-    reality: { public_key: pub-a }
-    egress: b:home
+    protocols:
+      reality: { public_key: pub-a }
     exits:
-      same: { egress: b:home, users: all }
-      regular: { egress: b, users: all }
-      alias: { egress: b:default, users: all }
+      default: b:home
+      same: { via: b:home, users: all }
+      regular: { via: b, users: all }
+      alias: { via: b:default, users: all }
   b:
     address: b.example.com
-    reality: { public_key: pub-b }
+    protocols:
+      reality: { public_key: pub-b }
     exits:
-      home: { egress: direct, users: all }
+      home: { via: direct, users: all }
 users:
   u: { nodes: [a] }
 `))
@@ -168,23 +173,26 @@ func TestRealityExitUUIDSpellings(t *testing.T) {
 // another user still needs both hops.
 func TestChainRevocation(t *testing.T) {
 	const src = `
-defaults: { reality: { server_name: www.example.com, short_id: abcd } }
+defaults: { protocols: { reality: { server_name: www.example.com, short_id: abcd } } }
 nodes:
   a:
     address: a.example.com
-    reality: { public_key: pub-a }
+    protocols:
+      reality: { public_key: pub-a }
     exits:
-      via: { egress: b, users: [u, v] }
-      other: { egress: b, users: [u] }
+      via: { via: b, users: [u, v] }
+      other: { via: b, users: [u] }
   b:
     address: b.example.com
-    reality: { public_key: pub-b }
-    egress: c:paid
+    protocols:
+      reality: { public_key: pub-b }
+    exits: { default: c:paid }
   c:
     address: c.example.com
-    reality: { public_key: pub-c }
+    protocols:
+      reality: { public_key: pub-c }
     exits:
-      paid: { egress: direct, users: [u, v] }
+      paid: { via: direct, users: [u, v] }
 users:
   u: { nodes: [a,c] }
   v: { nodes: [a,c], uuid: other }
@@ -221,9 +229,10 @@ defaults: { acme_email: admin@example.com }
 nodes:
   edge:
     address: edge.example.com
-    hysteria2: { masquerade: https://www.example.com }
+    protocols:
+      hysteria2: { masquerade: https://www.example.com }
     exits:
-      paid: { egress: direct, users: [alice] }
+      paid: { via: direct, users: [alice] }
 users:
   alice: { uuid: 11111111-2222-4333-8444-555555555555 }
   bob: {}
@@ -244,8 +253,8 @@ users:
 }
 
 func TestNamedChainCredentials(t *testing.T) {
-	cfg := strings.Replace(exitConfig, "hop: { egress: b, users: all }", `hop: { egress: b, users: all }
-      paid: { egress: b:us, users: [u] }`, 1)
+	cfg := strings.Replace(exitConfig, "hop: { via: b, users: all }", `hop: { via: b, users: all }
+      paid: { via: b:us, users: [u] }`, 1)
 	values := conventionalSecrets()
 	values["nodes"].(map[string]any)["a"].(map[string]any)["chains"] = map[string]any{"b": map[string]any{"us": "OTHER"}}
 	_, err := build(t, cfg, values)
@@ -267,23 +276,26 @@ func TestNamedChainCredentials(t *testing.T) {
 
 func TestNamedChainValidation(t *testing.T) {
 	const src = `princo: v1
-defaults: { reality: { server_name: www.example.com, short_id: abcd } }
+defaults: { protocols: { reality: { server_name: www.example.com, short_id: abcd } } }
 nodes:
   a:
     address: a.example.com
-    reality: { public_key: pub-a }
+    protocols:
+      reality: { public_key: pub-a }
     exits:
-      hop: { egress: b:via, users: [u] }
-      end: { egress: direct, users: [u] }
+      hop: { via: b:via, users: [u] }
+      end: { via: direct, users: [u] }
   b:
     address: b.example.com
-    reality: { public_key: pub-b }
+    protocols:
+      reality: { public_key: pub-b }
     exits:
-      via: { egress: c, users: all }
+      via: { via: c, users: all }
   c:
     address: c.example.com
-    reality: { public_key: pub-c }
-    egress: a:end
+    protocols:
+      reality: { public_key: pub-c }
+    exits: { default: a:end }
 users:
   u: { nodes: [a] }
   v: { nodes: [a] }
@@ -295,7 +307,7 @@ users:
 		{"b:via", "b:via:extra", "has no exit"},
 		{"b:via", "a:end", "can't chain to itself"},
 		{"a:end", "a:hop", "nodes.a.exits.hop.via: chain loops back to a:hop"},
-		{"egress: c,", "egress: a:hop,", "chain loops back to b:via"},
+		{"via: c,", "via: a:hop,", "chain loops back to b:via"},
 		{"b:via, users: [u]", "b:via, users: all", "nodes.a.exits.hop.via: user v is not allowed on upstream exit a:end"},
 		{"v: { nodes: [a] }", "v: { nodes: [a, c] }", "nodes.c.exits.default: user v is not allowed on upstream exit a:end"},
 	} {

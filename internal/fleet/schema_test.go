@@ -90,38 +90,28 @@ monitor:
 	require.True(t, g[2].Members.Matches(b))
 }
 
-func TestLegacySelectorsAndEgress(t *testing.T) {
-	src := `princo: v1
-defaults: { egress: b }
-nodes:
-  a: { address: a.example.org, tags: ["tag:europe"], reality: &r { server_name: www.example.org, short_id: abcd, public_key: p }, egress: "" }
-  b: { address: b.example.org, tags: [europe], reality: *r, egress: direct }
-users: { u: {} }
-client:
-  groups:
-    proxy: { nodes: tag:europe, relay: "!tag:europe" }
-monitor:
-  notify:
-    ops: { type: webhook, via: tag:europe }
-  reach:
-    - { from: tag:europe, to: "!tag:europe" }
-`
-	f, err := grouped(t, src)
+func TestStrictSelectors(t *testing.T) {
+	for _, expr := range []string{"domestic", "a", `"!domestic"`, "tag:typo", `"!tag:typo"`} {
+		_, err := grouped(t, groupedFleet+"client: { groups: { proxy: { nodes: "+expr+" } } }")
+		require.ErrorContains(t, err, "client.groups.proxy.nodes", expr)
+	}
+	src := strings.Replace(groupedFleet, "address: b.example.org", "address: b.example.org\n    tags: [tag:domestic]", 1)
+	f, err := grouped(t, src+"client: { groups: { proxy: { nodes: tag:domestic } } }")
 	require.NoError(t, err)
-	a, _ := f.Node("a")
-	b, _ := f.Node("b")
-	require.Same(t, b, a.Egress.Node)
-	g := f.Client.Groups[0]
-	require.True(t, g.Members.Matches(a))
-	require.False(t, g.Members.Matches(b))
-	require.True(t, g.Relay.Matches(b))
-	require.Equal(t, []*Node{b}, f.Reaches(a))
-	require.Equal(t, []*Node{a}, b.MonitorVia)
-	f, err = grouped(t, strings.Replace(src, "egress: b", `egress: ""`, 1))
-	require.NoError(t, err)
-	require.Equal(t, EgressDirect, f.Nodes[0].Egress.Kind)
-	_, err = grouped(t, strings.Replace(groupedFleet, "default: b", `default: ""`, 1))
-	require.ErrorContains(t, err, "defaults.exits.default")
+	require.True(t, f.Client.Groups[0].Members.Matches(f.Nodes[0]))
+	require.False(t, f.Client.Groups[0].Members.Matches(f.Nodes[1]))
+}
+
+func TestInaccessibleGroupNeedsExplicitFallback(t *testing.T) {
+	for _, use := range []string{"final: proxy", "rules: [{match: [port:80], via: proxy}]", "dns: { servers: { test: {address: 1.1.1.1, via: proxy} }, final: test }"} {
+		src := groupedFleet + "client:\n  groups: { proxy: { nodes: [b] } }\n  " + use + "\n"
+		_, err := grouped(t, src)
+		require.ErrorContains(t, err, "users.entry: group proxy has no accessible nodes")
+		f, err := grouped(t, strings.Replace(src, "nodes: [b] } }", "nodes: [b], fallback: direct } }", 1))
+		require.NoError(t, err)
+		u, _ := f.User("entry")
+		require.Equal(t, "direct", u.ResolveGroup("proxy"))
+	}
 }
 
 func TestIndependentValidationErrors(t *testing.T) {
@@ -137,6 +127,7 @@ func TestGroupedValidation(t *testing.T) {
 		{"listen_port: 7001", "listen_port: 7001, local_port: 0", "local_port"},
 		{"listen_port: 7001", fmt.Sprintf("listen_port: %d", tunnelPort("a", "b")), "already used"},
 		{"type: frp", "type: unsupported", "want frp"},
+		{"default: b", `default: ""`, "defaults.exits.default"},
 		{"default: b", "default: { via: b, users: [both] }", "omit users"},
 		{"default: b", "other: { via: b, users: all }", "only default"},
 		{"via: direct, users: [both]", "via: direct", "nonempty list"},

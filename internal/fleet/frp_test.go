@@ -14,12 +14,13 @@ func TestFRP(t *testing.T) {
 nodes:
   a:
     address: a.example.org
-    reality: &reality { server_name: www.example.org, short_id: abcd, public_key: p }
+    protocols:
+      reality: &reality { server_name: www.example.org, short_id: abcd, public_key: p }
     exits:
-      via-b: { egress: b, users: all }
-    frp:
-      b: { bind_port: 7000, proxy_port: 17000 }
-  b: { address: b.example.org, reality: *reality }
+      via-b: { via: b, users: all }
+    tunnels:
+      b: { type: frp, listen_port: 7000, local_port: 17000 }
+  b: { address: b.example.org, protocols: { reality: *reality } }
 users: { u: {} }
 `))
 	require.NoError(t, err)
@@ -41,18 +42,19 @@ func TestFRPInvalid(t *testing.T) {
 nodes:
   a:
     address: a.example.org
-    reality: &reality { server_name: www.example.org, short_id: abcd, public_key: p }
-    frp:
+    protocols:
+      reality: &reality { server_name: www.example.org, short_id: abcd, public_key: p }
+    tunnels:
       missing: {}
       a: {}
-      b: { bind_port: 7000, proxy_port: 8444 }
-      c: { bind_port: 7000, proxy_port: 70000 }
-      d: { bind_port: 443, proxy_port: 443 }
+      b: { type: frp, listen_port: 7000, local_port: 8444 }
+      c: { type: frp, listen_port: 7000, local_port: 70000 }
+      d: { type: frp, listen_port: 443, local_port: 443 }
       e: {}
-  b: { address: b.example.org, reality: *reality }
-  c: { address: c.example.org, reality: *reality }
-  d: { address: d.example.org, reality: *reality }
-  e: { address: e.example.org, hysteria2: { masquerade: https://example.com } }
+  b: { address: b.example.org, protocols: { reality: *reality } }
+  c: { address: c.example.org, protocols: { reality: *reality } }
+  d: { address: d.example.org, protocols: { reality: *reality } }
+  e: { address: e.example.org, protocols: { hysteria2: { masquerade: https://example.com } } }
 users: { u: { nodes: [a] } }
 `))
 	require.NoError(t, err)

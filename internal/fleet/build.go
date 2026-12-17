@@ -801,41 +801,35 @@ func hasMembers(u *User, g Group) bool {
 	return slices.ContainsFunc(u.Nodes, func(n *Node) bool { return len(g.Accounts(u, n)) > 0 && len(n.ClientProtocols()) > 0 })
 }
 
-// unusableGroups reports the groups whose nodes of u's all serve only
-// what the profile can't use, as reality over xhttp alone. Such a group
-// gives way to its fallback and in the end to direct, like one without
-// nodes, but u was given nodes for it: direct must be asked for, by a
-// fallback that leads there or to a group u has members in. Apply the same
-// check to explicit exit lists when none of the exits is accessible.
+// Resolve the same fallback graph for final, routing and DNS. A group can
+// disappear from a user's menu, but not silently become a direct route.
 func (b *builder) unusableGroups(u *User) {
-	groups := map[string]Group{}
-	for _, g := range u.Client.Groups {
-		groups[g.Name] = g
+	required := map[string]bool{u.Client.Final: true}
+	for _, r := range u.Client.Rules {
+		required[r.Via] = true
+	}
+	if d := u.Client.DNS; d != nil {
+		for _, server := range d.Servers {
+			required[server.Via] = true
+		}
 	}
 	for _, g := range u.Client.Groups {
+		if u.ResolveGroup(g.Name) != "" {
+			continue
+		}
 		var unusable []string
 		for _, n := range u.Nodes {
 			if g.Members.Matches(n) && len(n.ClientProtocols()) == 0 {
 				unusable = append(unusable, n.Name)
 			}
 		}
-		if hasMembers(u, g) || len(unusable) == 0 && len(g.Exits) == 0 {
-			continue
-		}
-		// As the renderer resolves it; a loop ends nowhere.
-		leads, next := false, g.Fallback
-		for range len(groups) {
-			to, ok := groups[next]
-			leads = leads || next == "direct" || ok && hasMembers(u, to)
-			next = to.Fallback
-		}
-		if !leads {
-			if len(g.Exits) > 0 {
-				b.errorf("users.%s: group %s has no accessible exits; set an explicit fallback", u.Name, g.Name)
-				continue
-			}
-			b.errorf("users.%s: group %s has only nodes the profile can't use (%s), which serve no protocol %s speaks, and would go direct; give the user another node, or the group a fallback that leads to direct or to a group the user has nodes in",
-				u.Name, g.Name, strings.Join(unusable, ", "), ClientEngine)
+		switch {
+		case len(g.Exits) > 0:
+			b.errorf("users.%s: group %s has no accessible exits; set an explicit fallback", u.Name, g.Name)
+		case len(unusable) > 0:
+			b.errorf("users.%s: group %s has only nodes the profile can't use (%s), which serve no protocol %s speaks; set an explicit fallback", u.Name, g.Name, strings.Join(unusable, ", "), ClientEngine)
+		case required[g.Name]:
+			b.errorf("users.%s: group %s has no accessible nodes; set an explicit fallback", u.Name, g.Name)
 		}
 	}
 }
@@ -1117,14 +1111,13 @@ func (b *builder) parseSelector(s config.NodeSelector) (Selector, error) {
 	if s.Expr == "" || s.Expr == "all" {
 		return Selector{All: true}, nil
 	}
-	tag, negated := strings.CutPrefix(s.Expr, "!")
-	// All scalar selectors in v1 used to denote literal tags. An existing
-	// tag named "tag:europe" wins over the new shorthand for "europe".
-	if name, ok := strings.CutPrefix(tag, "tag:"); ok && !slices.ContainsFunc(b.f.Nodes, func(n *Node) bool { return n.HasTag(tag) }) {
-		tag = name
-	}
-	if tag == "" {
+	expr, negated := strings.CutPrefix(s.Expr, "!")
+	tag, ok := strings.CutPrefix(expr, "tag:")
+	if !ok || tag == "" {
 		return Selector{}, fmt.Errorf("want tag:<name>, !tag:<name>, all or a list of nodes, got %q", s.Expr)
+	}
+	if !slices.ContainsFunc(b.f.Nodes, func(n *Node) bool { return n.HasTag(tag) }) {
+		return Selector{}, fmt.Errorf("unknown tag %q", tag)
 	}
 	return Selector{Tag: tag, Negate: negated}, nil
 }

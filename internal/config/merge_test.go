@@ -18,7 +18,7 @@ defaults:
     - { action: sniff }
     - { match: [port:25], action: reject }
 nodes:
-  fr: { ssh: gandi, hysteria2: { obfs: salamander } }
+  fr: { ssh: gandi, protocols: { hysteria2: { obfs: salamander } } }
   us: { ssh: linode }
 users:
   alice: {}
@@ -33,7 +33,8 @@ nodes:
   us: { address: us.example.com }
   fr:
     address: fr.example.com
-    hysteria2: { masquerade: https://example.com }
+    protocols:
+      hysteria2: { masquerade: https://example.com }
   ru: { address: ru.example.com }
 users:
   bob: { nodes: [fr] }
@@ -102,8 +103,8 @@ secrets:
 
 func TestMerge_NullKeepsEarlierValue(t *testing.T) {
 	cfg, err := Merge([]File{
-		{Path: "a.yaml", Data: []byte("princo: v1\nusers:\n  alice: {}\ndefaults:\n  egress: warp\n")},
-		{Path: "b.yaml", Data: []byte("princo: v1\nusers:\ndefaults:\n  egress: ~\n")},
+		{Path: "a.yaml", Data: []byte("princo: v1\nusers:\n  alice: {}\ndefaults:\n  exits: { default: warp }\n")},
+		{Path: "b.yaml", Data: []byte("princo: v1\nusers:\ndefaults:\n  exits: { default: ~ }\n")},
 	})
 	require.NoError(t, err)
 	require.Equal(t, []string{"alice"}, cfg.Users.Keys())
@@ -128,10 +129,10 @@ nodes:
 func TestMerge_FlattensMergeKeysPerFile(t *testing.T) {
 	cfg, err := Merge([]File{
 		{Path: "a.yaml", Data: []byte(`princo: v1
-defaults: { acme_email: old@example.com, egress: warp }
+defaults: { acme_email: old@example.com, exits: { default: warp } }
 nodes:
-  fr: { <<: { engine: xray, egress: direct }, address: fr.example.com }
-  us: { <<: [{ address: us.example.com, engine: xray }, { engine: sing-box }], egress: warp }
+  fr: { <<: { engine: xray, exits: { default: direct } }, address: fr.example.com }
+  us: { <<: [{ address: us.example.com, engine: xray }, { engine: sing-box }], exits: { default: warp } }
 `)},
 		{Path: "b.yaml", Data: []byte(`princo: v1
 defaults: { <<: { acme_email: new@example.com } }

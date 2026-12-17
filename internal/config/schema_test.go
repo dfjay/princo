@@ -6,12 +6,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestParseRefusesAmbiguousInput(t *testing.T) {
+func TestStrictNodeSchema(t *testing.T) {
 	for _, node := range []string{
-		"reality: {}, protocols: { reality: {} }",
-		"egress: direct, exits: { default: warp }",
-		"frp: {}, tunnels: {}",
-		"exits: { a: { egress: b, via: c } }",
+		"reality: {}",
+		"egress: direct",
+		"frp: {}",
+		"exits: { a: { egress: b } }",
 		"protocols: { reality: { unknown: true } }",
 		"tunnels: { b: { type: frp, bind_port: 7 } }",
 		"exits: { default: { typo: true } }",
@@ -21,13 +21,13 @@ func TestParseRefusesAmbiguousInput(t *testing.T) {
 	}
 }
 
-func TestMergeV1Spellings(t *testing.T) {
+func TestMergeNodeSettings(t *testing.T) {
 	base := []byte(`princo: v1
 nodes:
   a:
-    reality: { short_id: abcd, public_key: orig }
-    egress: b
-    frp: { b: { bind_port: 7001, proxy_port: 17001 } }
+    protocols: { reality: { short_id: abcd, public_key: orig } }
+    exits: { default: b }
+    tunnels: { b: { type: frp, listen_port: 7001, local_port: 17001 } }
 `)
 	overlay := []byte(`princo: v1
 nodes:

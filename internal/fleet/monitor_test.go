@@ -15,12 +15,14 @@ func monitored(rest string) string {
 nodes:
   a:
     address: a.example.com
-    reality: { server_name: s, short_id: "1", public_key: p }
-    egress: warp
+    protocols:
+      reality: { server_name: s, short_id: "1", public_key: p }
+    exits: { default: warp }
   b:
     address: b.example.com
     tags: [home]
-    reality: { server_name: s, short_id: "2", public_key: p }
+    protocols:
+      reality: { server_name: s, short_id: "2", public_key: p }
 users:
   u: {}
 ` + rest
@@ -45,7 +47,7 @@ monitor:
     ops: { type: telegram }
     hook: { type: webhook }
   reach:
-    - { from: home }
+    - { from: tag:home }
 `), monitorSecrets())
 	require.NoError(t, err)
 	require.Equal(t, &Monitor{
@@ -77,7 +79,7 @@ monitor:
   notify:
     tg: { type: telegram, api: https://tg.example.com/, token: plain-token, chat: !secret alerts/chat }
   reach:
-    - { from: all, to: "!home" }
+    - { from: all, to: "!tag:home" }
 `), map[string]any{
 		"users":  map[string]any{"u": "uuid-u"},
 		"alerts": map[string]any{"chat": "42"},
@@ -105,20 +107,23 @@ func TestBuild_MonitorVia(t *testing.T) {
 nodes:
   a:
     address: a.example.com
-    reality: { server_name: s, short_id: "1", public_key: p }
-    egress: warp
+    protocols:
+      reality: { server_name: s, short_id: "1", public_key: p }
+    exits: { default: warp }
   b:
     address: b.example.com
     tags: [home]
-    reality: { server_name: s, short_id: "2", public_key: p }
+    protocols:
+      reality: { server_name: s, short_id: "2", public_key: p }
   c:
     address: c.example.com
-    hysteria2: { masquerade: https://example.com }
+    protocols:
+      hysteria2: { masquerade: https://example.com }
 users:
   u: {}
 monitor:
   notify:
-    ops: { type: telegram, via: "!home" }
+    ops: { type: telegram, via: "!tag:home" }
     hook: { type: webhook }
 `
 	f, err := build(t, src, values)
@@ -152,7 +157,8 @@ func TestBuild_MonitorViaAll(t *testing.T) {
 nodes:
   c:
     address: c.example.com
-    hysteria2: { masquerade: https://example.com }
+    protocols:
+      hysteria2: { masquerade: https://example.com }
 users:
   u: {}
 monitor:
@@ -170,10 +176,10 @@ func TestBuild_MonitorErrors(t *testing.T) {
 		"interval malformed": {"monitor: { " + ops + ", interval: often }", "monitor.interval: want a duration such as 2m"},
 		"confirm":            {"monitor: { " + ops + ", confirm: 0 }", "monitor.confirm: want 1 or more runs, got 0"},
 		"certificate days":   {"monitor: { " + ops + ", certificate_days: 0 }", "monitor.certificate_days: want 1 or more, got 0"},
-		"unknown tag":        {"monitor: { " + ops + ", reach: [{ from: domestic }] }", "monitor.reach[0].from: no node matches domestic"},
-		"unknown target":     {"monitor: { " + ops + ", reach: [{ from: home, to: abroad }] }", "monitor.reach[0].to: no node matches abroad"},
-		"both wrong":         {"monitor: { " + ops + ", reach: [{ to: abroad }] }", "monitor.reach[0].to: no node matches abroad"},
-		"no source":          {"monitor: { " + ops + ", reach: [{ to: home }] }", "monitor.reach[0].from: want the nodes that check"},
+		"unknown tag":        {"monitor: { " + ops + ", reach: [{ from: tag:domestic }] }", "monitor.reach[0].from: unknown tag \"domestic\""},
+		"unknown target":     {"monitor: { " + ops + ", reach: [{ from: tag:home, to: tag:abroad }] }", "monitor.reach[0].to: unknown tag \"abroad\""},
+		"both wrong":         {"monitor: { " + ops + ", reach: [{ to: tag:abroad }] }", "monitor.reach[0].to: unknown tag \"abroad\""},
+		"no source":          {"monitor: { " + ops + ", reach: [{ to: tag:home }] }", "monitor.reach[0].from: want the nodes that check"},
 		"plain http":         {"monitor: { notify: { ops: { type: telegram, api: http://tg.example.com } } }", "monitor.notify.ops.api: want an https:// URL"},
 		"query mark":         {"monitor: { notify: { ops: { type: telegram, api: 'https://tg.example.com/?' } } }", "monitor.notify.ops.api: want an https:// URL"},
 		"fragment mark":      {"monitor: { notify: { ops: { type: telegram, api: 'https://tg.example.com/#' } } }", "monitor.notify.ops.api: want an https:// URL"},
@@ -181,7 +187,7 @@ func TestBuild_MonitorErrors(t *testing.T) {
 		"no channel":         {"monitor: {}", "monitor.notify: want a channel to tell"},
 		"unknown type":       {"monitor: { notify: { ops: { type: pager } } }", `monitor.notify.ops.type: want telegram or webhook, got "pager"`},
 		"another's field":    {"monitor: { notify: { hook: { type: webhook, chat: x } } }", "monitor.notify.hook.chat: a webhook channel has none"},
-		"via no one":         {"monitor: { notify: { ops: { type: telegram, via: abroad } } }", "monitor.notify.ops.via: no node with reality matches abroad"},
+		"via no one":         {"monitor: { notify: { ops: { type: telegram, via: tag:abroad } } }", "monitor.notify.ops.via: unknown tag \"abroad\""},
 		"via malformed":      {`monitor: { notify: { ops: { type: telegram, via: "!" } } }`, "monitor.notify.ops.via: want tag:<name>, !tag:<name>, all or a list of nodes"},
 		"empty value":        {`monitor: { notify: { ops: { type: telegram, chat: "" } } }`, "monitor.notify.ops.chat: is empty"},
 	} {
@@ -203,8 +209,9 @@ nodes:
   a:
     address: a.example.com
     engine: xray
-    reality: { server_name: s, short_id: "1", public_key: p }
-    egress: warp
+    protocols:
+      reality: { server_name: s, short_id: "1", public_key: p }
+    exits: { default: warp }
 users:
   u: {}
 monitor: { `+ops+` }

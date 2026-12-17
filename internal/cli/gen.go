@@ -231,10 +231,6 @@ func (g *generator) publicKeyEdit(path, public string) (commit func() error, err
 		fields = append(fields, field)
 		for i := out.last(); i >= 0 && !wrote[field]; i-- {
 			edited, ok, err := config.SetValue(out.data[i], keys, public)
-			if !ok && err == nil {
-				// v1 also accepts reality directly on a node. Edit the file as written.
-				edited, ok, err = config.SetValue(out.data[i], []string{"nodes", keys[1], "reality", "public_key"}, public)
-			}
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w; its public key is %s", out.paths[i], err, public)
 			}

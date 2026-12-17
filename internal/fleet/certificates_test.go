@@ -10,7 +10,7 @@ import (
 	"github.com/dfjay/princo/internal/secrets"
 )
 
-const certNode = "nodes:\n  a: { address: a.example.com, reality: { server_name: s.example.com, short_id: \"1\", public_key: p } }\n"
+const certNode = "nodes:\n  a: { address: a.example.com, protocols: { reality: { server_name: s.example.com, short_id: \"1\", public_key: p } } }\n"
 
 func certSecrets(extra map[string]any) map[string]any {
 	values := conventionalSecrets()

@@ -207,8 +207,9 @@ nodes:
   a:
     address: a.example.com
     engine: xray
-    reality: { server_name: s.example.com, short_id: "01", public_key: x1UdIXGj0boXzk96E0ZBwNxdTvF-YwsK4XGVqVhvfFc }
-    egress: warp
+    protocols:
+      reality: { server_name: s.example.com, short_id: "01", public_key: x1UdIXGj0boXzk96E0ZBwNxdTvF-YwsK4XGVqVhvfFc }
+    exits: { default: warp }
     dns:
       servers:
         corp: { address: "udp://10.0.0.1:5353" }
@@ -219,8 +220,9 @@ nodes:
         - { match: [domain_suffix:corp.example], server: corp }
   relay:
     address: relay.example.com
-    reality: { server_name: s.example.com, short_id: "02", public_key: p }
-    egress: a
+    protocols:
+      reality: { server_name: s.example.com, short_id: "02", public_key: p }
+    exits: { default: a }
 users:
   chain-relay: { nodes: [a] }
 `))
@@ -366,15 +368,18 @@ func TestChainOverXHTTP(t *testing.T) {
 princo: v1
 defaults:
   engine: xray
-  reality: { server_name: s.example.com }
+  protocols:
+    reality: { server_name: s.example.com }
 nodes:
   exit:
     address: exit.example.com
-    reality: { short_id: "01", public_key: x1UdIXGj0boXzk96E0ZBwNxdTvF-YwsK4XGVqVhvfFc, transports: { xhttp: { path: /p, mode: stream-up } } }
+    protocols:
+      reality: { short_id: "01", public_key: x1UdIXGj0boXzk96E0ZBwNxdTvF-YwsK4XGVqVhvfFc, transports: { xhttp: { path: /p, mode: stream-up } } }
   entry:
     address: entry.example.com
-    reality: { short_id: "02", public_key: x1UdIXGj0boXzk96E0ZBwNxdTvF-YwsK4XGVqVhvfFc, transports: { tcp: {}, xhttp: { path: /q } } }
-    egress: exit
+    protocols:
+      reality: { short_id: "02", public_key: x1UdIXGj0boXzk96E0ZBwNxdTvF-YwsK4XGVqVhvfFc, transports: { tcp: {}, xhttp: { path: /q } } }
+    exits: { default: exit }
 users:
   u: { nodes: [entry] }
 client:

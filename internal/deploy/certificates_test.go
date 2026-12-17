@@ -29,8 +29,9 @@ nodes:
   a:
     address: a.example.com
     acme_email: ops@example.com
-    hysteria2: { masquerade: https://www.example.org }
-    naive: { domain: shop.example.com }
+    protocols:
+      hysteria2: { masquerade: https://www.example.org }
+      naive: { domain: shop.example.com }
 users:
   u: {}
 subscription: { node: a, domains: [subs.example.com] }
@@ -167,7 +168,8 @@ func TestBuild_DNSCertificateAlone(t *testing.T) {
 nodes:
   a:
     address: a.example.com
-    hysteria2: { masquerade: https://www.example.org }
+    protocols:
+      hysteria2: { masquerade: https://www.example.org }
 users:
   u: {}
 certificates:
@@ -253,8 +255,9 @@ func sharedPlan(t *testing.T) (*host.Plan, map[string][]byte) {
 nodes:
   a:
     address: a.example.com
-    hysteria2: { masquerade: https://www.example.org }
-    naive: { domain: shop.example.com }
+    protocols:
+      hysteria2: { masquerade: https://www.example.org }
+      naive: { domain: shop.example.com }
 users:
   u: {}
 subscription: { node: a, domains: [subs.example.com, a.example.com, subs.example.org] }

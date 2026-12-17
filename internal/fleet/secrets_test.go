@@ -12,10 +12,11 @@ func TestSecrets(t *testing.T) {
 	// b's reality has no public_key yet: Build would refuse this config.
 	cfg, err := config.Parse([]byte(`princo: v1
 defaults:
-  reality: { server_name: www.example.com, short_id: 01 }
+  protocols:
+    reality: { server_name: www.example.com, short_id: 01 }
 nodes:
-  b: { address: b.example.com, reality: {}, hysteria2: { obfs: salamander }, egress: a }
-  a: { address: a.example.com, reality: { public_key: p }, hysteria2: { obfs: salamander }, egress: warp, warp: { ipv6: "::2" } }
+  b: { address: b.example.com, protocols: { reality: {}, hysteria2: { obfs: salamander } }, exits: { default: a } }
+  a: { address: a.example.com, protocols: { reality: { public_key: p }, hysteria2: { obfs: salamander } }, exits: { default: warp }, warp: { ipv6: "::2" } }
 users:
   u: {}
   v: { uuid: !secret keys/v }

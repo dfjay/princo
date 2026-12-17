@@ -2,8 +2,6 @@ package fleet
 
 import (
 	"cmp"
-	"crypto/hmac"
-	"crypto/sha256"
 	"maps"
 	"slices"
 	"strings"
@@ -198,21 +196,23 @@ func (b *builder) chain(n *Node, field, target string, credentials map[string]st
 // all the way through intermediate hops, including their primary routes.
 func (b *builder) checkChains() {
 	grants := map[Egress][]string{}
-	check := func(field, identity string, e *Egress, users []string) {
+	check := func(n *Node, exit string, e *Egress, users []string) {
+		field := "nodes." + n.Name + ".exits." + exit
+		if exit != "default" {
+			field += ".via"
+		}
 		path := b.checkChain(field, e, users)
 		if len(path) == 0 {
 			return
 		}
 		// Keep distinct entry paths separate even if they converge on
 		// one shared hop. User names are sorted and cannot contain commas.
-		// Wire identities retain the original v1 spelling across YAML migration.
-		grant := identity + ":" + strings.Join(users, ",")
+		grant := n.Name + ":" + exit + ":" + strings.Join(users, ",")
 		for _, hop := range path {
 			grants[hop] = append(grants[hop], grant)
 		}
 	}
 	for _, n := range b.f.Nodes {
-		where := "nodes." + n.Name
 		if len(n.Exits) > 0 {
 			b.checkExitUUIDs(n)
 		}
@@ -221,13 +221,12 @@ func (b *builder) checkChains() {
 			for _, u := range b.f.UsersOf(n) {
 				users = append(users, u.Name)
 			}
-			check(where+".exits.default", where+".egress", &n.Egress, users)
+			check(n, "default", &n.Egress, users)
 		}
 		for i := range n.Exits {
 			x := &n.Exits[i]
 			if x.Egress.Node != nil {
-				field := where + ".exits." + x.Name
-				check(field+".via", field+".egress", &x.Egress, slices.Sorted(maps.Keys(x.accounts)))
+				check(n, x.Name, &x.Egress, slices.Sorted(maps.Keys(x.accounts)))
 			}
 		}
 	}
@@ -412,9 +411,7 @@ func (x Exit) account(u *User, n *Node) Account {
 }
 
 func derivedUUID(secret, scope string) string {
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte(scope))
-	id := uuid.UUID(mac.Sum(nil))
+	id := uuid.UUID(secrets.Derive(secret, scope))
 	id[6] = id[6]&0x0f | 0x80
 	id[8] = id[8]&0x3f | 0x80
 	return id.String()

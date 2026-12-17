@@ -52,13 +52,15 @@ proxies:
 nodes:
   edge:
     address: edge.example.net
-    reality: { server_name: www.example.net, short_id: abcd, public_key: p }
+    protocols:
+      reality: { server_name: www.example.net, short_id: abcd, public_key: p }
     exits:
-      us: { egress: proxy:home, users: all }
+      us: { via: proxy:home, users: all }
   site:
     address: site.example.net
-    reality: { server_name: www.example.net, short_id: abcd, public_key: p }
-    egress: edge:us
+    protocols:
+      reality: { server_name: www.example.net, short_id: abcd, public_key: p }
+    exits: { default: edge:us }
 users:
   alice: {}
 subscription: { node: site, domains: [subs.example.net] }
@@ -258,8 +260,9 @@ func TestCertificates(t *testing.T) {
 nodes:
   a:
     address: a.example.com
-    hysteria2: { masquerade: https://www.example.org }
-    naive: { domain: shop.example.com }
+    protocols:
+      hysteria2: { masquerade: https://www.example.org }
+      naive: { domain: shop.example.com }
 users:
   u: {}
 subscription: { node: a, domains: [subs.example.com] }

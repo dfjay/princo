@@ -73,7 +73,7 @@ func TestSecret_List(t *testing.T) {
 	configPath, keyPath, _ := newSecretFixture(t)
 	require.NoError(t, os.WriteFile(configPath, []byte(`princo: v1
 nodes:
-  fr: { address: fr.example.com, reality: { server_name: www.example.com, short_id: "01" } }
+  fr: { address: fr.example.com, protocols: { reality: { server_name: www.example.com, short_id: "01" } } }
 users:
   alice: {}
   bob: {}
