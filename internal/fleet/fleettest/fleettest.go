@@ -18,9 +18,78 @@ import (
 // secrets.test.yaml next to it.
 func Load(t *testing.T, dir string) *fleet.Fleet {
 	t.Helper()
+	return load(t, dir, "")
+}
+
+// WithExits extends the fixture with the same external proxies on both
+// engines, including a named exit through a client-side relay.
+func WithExits(t *testing.T, dir string) *fleet.Fleet {
+	t.Helper()
+	return load(t, dir, `princo: v1
+proxies:
+  home: { type: socks5, address: home.example.net:1080, auth: true, username: test-login, password: test-pass }
+  tls: { type: https, address: tls.example.net:443 }
+  plain: { type: http, address: "[2001:db8::1]:3128" }
+nodes:
+  de:
+    rules: &rules
+      - { match: [port:25], action: reject }
+      - { match: [port:80], action: direct }
+    exits: &exits
+      home: { via: proxy:home, users: [alice] }
+      secure: { via: proxy:tls, users: all }
+      plain: { via: proxy:plain, users: all }
+      normal: { via: direct, users: all }
+      warp: { via: warp, users: all }
+  fi:
+    rules: *rules
+    exits:
+      <<: *exits
+      via-de: { via: de:warp, users: all }
+  us:
+    exits: { default: proxy:home }
+  relay:
+    exits:
+      default: direct
+      upstream: { via: de, users: all }
+      de-home: { via: de:home, users: [alice] }
+      fi-home: { via: fi:home, users: [alice] }
+users:
+  alice: { nodes: [de, fi, relay] }
+  bob: { nodes: [de, us, relay] }
+client:
+  groups:
+    select:
+      exits: [default, home]
+      auto: false
+      default: de/reality:home@relay
+    paid: { exits: [home], fallback: select }
+`)
+}
+
+// WithFRP connects relay to de (a chain behind the mux) and us (a
+// client relay); the entry can run either engine.
+func WithFRP(t *testing.T, dir, engine string) *fleet.Fleet {
+	t.Helper()
+	return load(t, dir, `princo: v1
+nodes:
+  relay:
+    engine: `+engine+`
+    tunnels:
+      us: { type: frp, listen_port: 7002, local_port: 17002 }
+      de: { type: frp, listen_port: 7001, local_port: 17001 }
+`)
+}
+
+func load(t *testing.T, dir, overlay string) *fleet.Fleet {
+	t.Helper()
 	data, err := os.ReadFile(filepath.Join(dir, "princo.yaml"))
 	require.NoError(t, err)
-	cfg, err := config.Parse(data)
+	files := []config.File{{Path: "princo.yaml", Data: data}}
+	if overlay != "" {
+		files = append(files, config.File{Path: "overlay", Data: []byte(overlay)})
+	}
+	cfg, err := config.Merge(files)
 	require.NoError(t, err)
 
 	plain, err := os.ReadFile(filepath.Join(dir, "secrets.test.yaml"))

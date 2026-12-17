@@ -135,6 +135,12 @@ func TestDeploy(t *testing.T) {
 		require.Equal(t, "active", e.sh(t, "systemctl is-active princo.service"))
 	})
 
+	t.Run("deploy locked", func(t *testing.T) {
+		e.start(t, "princo-e2e-deploy-locker", "flock /run/princo-deploy.lock sleep 300")
+		_, err := e.deploy(t, "us")
+		require.ErrorContains(t, err, "another princo deploy is running")
+	})
+
 	t.Run("locked", func(t *testing.T) {
 		e.start(t, "princo-e2e-locker", "flock /var/lib/princo/apply.lock sleep 300")
 		_, err := e.deploy(t, "us")
@@ -190,7 +196,7 @@ echo token >/var/lib/princo/acme/.well-known/acme-challenge/t`)
 	t.Run("xray", func(t *testing.T) {
 		e.sh(t, "rm /var/lib/princo/applied.json")
 		// Out of the node itself, to a site on the host.
-		e.setConfig(t, "path: /f7Kq2m", "path: /f7Kq2m\n    egress: direct")
+		e.setConfig(t, "path: /f7Kq2m", "path: /f7Kq2m\n    exits: { default: direct }")
 		out, err := e.deploy(t, "fi")
 		require.NoError(t, err)
 		require.Contains(t, out, "+ /var/lib/princo/files/xray.json\n")

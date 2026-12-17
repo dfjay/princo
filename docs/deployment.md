@@ -2,110 +2,90 @@
 
 [← README](../README.md) · [Configuration reference](config.md)
 
-princo runs one fleet node per host. Deploy to Debian or Ubuntu with the CLI,
-or use the NixOS module with your existing NixOS deployment workflow.
+One node per host. Choose [SSH](#debian-and-ubuntu) or [NixOS](#nixos).
+See also [chains](#rolling-out-chain-changes), [FRP](#reverse-tunnels),
+[sharing 443](#sharing-port-443), [stats](#watching-who-connects) and
+[monitoring](#monitoring).
 
 ## Before deploying
 
-- Point each domain that needs a certificate at the node: the Hysteria2
-  `address`, Naive's `domain` and the subscription domains, when configured.
-  A Reality-only node can use an IP address.
-- Allow TCP 443 and, for Hysteria2, UDP 443 in any external firewall. Allow
-  TCP 80 for HTTP-01 certificate issuance and renewal when the node has
-  such certificates; DNS-01 and [`file`](config.md#certificates) ones
-  don't need it.
-- Make port 443 available. Other HTTPS sites on the same host can use
-  [`passthrough`](#sharing-port-443).
-- Check `princo plan --node <name>` for the node's ports, certificates, rule
-  sets and required secrets. This command does not decrypt secrets.
+Run `princo plan --node nl` for ports, certificates, rule sets and secret
+locations. It does not decrypt secrets. A Reality-only node can use an IP.
+Point Hysteria2, Naive and subscription domains at their serving host.
+
+| Inbound | When to allow it |
+| --- | --- |
+| TCP 443 | Reality, Naive, HTTPS and passthrough. Free the port first. |
+| UDP 443 | Hysteria2 |
+| TCP 80 | HTTP-01 issuance **and renewal**; not needed for [DNS-01 or file certificates](config.md#certificates) |
+| FRP `listen_port` | Only from the upstream's egress IP. [Set this rule yourself](#reverse-tunnels). |
+
+Check both host and provider firewalls. For [externally hosted client rule sets](config.md#where-profiles-get-rule-sets),
+publish the files first and run `princo rule-sets --node nl --check`.
 
 ## Debian and Ubuntu
 
-The target needs systemd and SSH access as root or a user with passwordless
-sudo. The deploy command uses system `ssh`, so your `~/.ssh/config`, SSH agent
-and `known_hosts` apply. Supported engine architectures are amd64 and arm64.
-
-Set an SSH target on the node:
-
-```yaml
-nodes:
-  nl:
-    ssh: root@nl.example.com
-    # ...the node's address and protocols
-```
-
-Then deploy, or override the target for this invocation:
+Requires systemd, amd64 or arm64, and root or passwordless sudo. System
+SSH configuration, agent and known hosts apply.
 
 ```bash
-princo deploy --node nl
 princo deploy --node nl --host admin@nl.example.com
 ```
 
+Set `nodes.nl.ssh` to the SSH target or alias to omit `--host`.
+
 ### What a deploy does
 
-1. Installs nginx, its stream module and certbot when needed, and opens the
-   node's ports if ufw is active. Once the node is applied, princo closes the
-   ports it opened that the node no longer uses. Rules without its `princo`
-   comment, such as yours or those of older releases, stay.
-2. Installs the engine release pinned by this version of princo, verifying
-   its SHA-256 checksum. Engine files go under
-   `/usr/local/lib/princo/<engine>-<version>`.
-3. Installs the matching princo release after verifying its signature with
-   cosign. Use `--princo-deb PATH` to supply a local `.deb` instead.
-4. Obtains missing TLS certificates: certbot over HTTP-01, and over DNS-01
-   the lego release pinned by this version of princo, verified by its
-   SHA-256 under `/usr/local/lib/princo-lego`. The certbot timer and
-   `princo-lego.timer` renew them; a hook copies each to
-   `/var/lib/princo/certs` and reloads whichever of the engine and nginx
-   serve it. Certificates from
-   [`file`](config.md#certificates) come with the node's files.
-5. Applies the rendered files, rule sets, `princo.service` and nginx config,
-   restarting or reloading services whose files changed.
-6. With [`monitor`](config.md#monitor) in `princo.yaml`, enables
-   `princo-monitor.timer`; see [Monitoring](#monitoring).
+One SSH deployment holds the host lock from inspection through cleanup.
 
-The engine runs as a dynamic user without access to other users' files. Its
-config and certificates belong to root and the `princo-engine` group, which
-only the engine joins; a certificate the subscription site alone serves is in
-a directory only root enters, as nginx does. nginx doesn't log subscription requests, as their URLs
-grant access.
+1. Check `princo host format`. Release builds install matching, signature-verified
+   princo packages. For a development build and a missing or incompatible
+   host binary, pass `--princo-deb PATH`. Apply and scheduled monitoring
+   use the same verified executable path.
+2. Install required packages and checksum-pinned binaries. With active UFW,
+   open public ports and later remove obsolete rules marked `princo`.
+3. Issue missing certificates. Certbot handles HTTP-01; `princo-lego.timer`
+   handles DNS-01. Renewal hooks update `/var/lib/princo/certs` and reload
+   the services using each certificate.
+4. Apply the files and restart or reload affected units. The engine runs as
+   a dynamic user. nginx disables subscription request logging.
 
-The rendered files live in `/var/lib/princo/files`. Rule sets, in
-`/var/lib/princo/rules`, are built from the fleet's
-[`rule_data`](config.md#rule_data), which each deploy downloads anew and
-checks against the SHA-256 published with it where there is one. To provide
-the data locally, pass `--rule-sets DIR` with `geoip.dat` or `geoip.mmdb`,
-and `geosite.dat`. `princo rule-sets` builds a node's rule sets alone.
-
-With [`subscription.rule_sets.url`](config.md#where-profiles-get-rule-sets)
-the client profiles' rule sets aren't the node's: publish them at that
-address first. `princo deploy` refuses the node serving the subscription
-while the address lacks one.
+Runtime files: `/var/lib/princo/files`. Rule sets: `/var/lib/princo/rules`.
+Deploy downloads [rule data](config.md#rule_data) unless you supply
+`--rule-sets DIR` with `geosite.dat` and `geoip.dat` or `geoip.mmdb`.
+`princo render --node nl --out DIR` **replaces** DIR with sensitive runtime files.
 
 ### Previewing changes and handling failures
 
-On a host that already has princo installed:
+`princo deploy --node nl --dry-run` compares managed files over SSH.
+It needs compatible princo on the host and local secrets, and may download
+rule sets. It does not simulate package installs or certificate issuance.
 
-```bash
-princo deploy --node nl --dry-run
-```
+If validation, restart, the initial health check or saving state fails,
+princo attempts to restore managed files and services, including retired
+units. The previous binary stays available until success. Packages and
+certificate issuance are outside rollback. Xray config changes restart Xray.
 
-This connects to the host and reports changes to the managed files without
-applying them. It requires secrets locally and may download rule sets. It
-does not preview package installation or certificate issuance; for a new
-host, inspect `princo plan` before the first deploy.
+After an interrupted deploy, rerun it with the desired configuration.
+The next full apply reconciles newly created files and units. If princo
+reports a timer without a unit inventory, deploy once with monitoring or
+DNS-01 still configured, then remove it.
 
-When applying a bundle, princo checks the engine config and `nginx -t` as
-needed. If a check or service restart fails, or a restarted service stops
-within the health-check window, it restores the previous managed files and
-restarts the affected services on them. The previous engine release remains
-available during this rollback. Package installation and certificate issuance
-are outside the bundle rollback. Only one deploy runs on a host at a time.
-xray config changes require a restart.
+### Rolling out chain changes
 
-`princo host apply [--check]` is the lower-level command used by deploy.
-It runs as root on the host and reads a bundle from stdin; ordinary usage
-does not require calling it yourself.
+Deployments are per host. For paths to a [named exit](config.md#chaining-to-an-exit),
+changing entry routes or authorized users can change the login UUID of
+every affected hop. **Update both ends from the same config.** Until they
+agree, everyone sharing that hop loses access.
+
+- **Add a route:** run `princo secret gen`. Deploy upstreams, entries, then
+  the subscription host. If the upstream also publishes profiles, stage
+  optional routes on the entries first. A site and its engine update together.
+- **Revoke access:** update receivers first, then work back to the entries.
+  Verify remaining users. Rolling back both ends restores the old policy.
+- **Rotate credentials:** `princo user rotate alice` changes user logins and
+  links, not hop secrets. To invalidate a hop independently, use e.g.
+  `princo secret gen --force nodes/de/chains/fr/residential` and update both ends.
 
 ## NixOS
 
@@ -133,30 +113,20 @@ services.princo = {
 security.acme.acceptTerms = true;
 ```
 
-This example assumes you already have sops-nix as an input and have configured
-its decryption keys on the host. Map **every secret the node needs** to a sops
-file in `princo.yaml`'s [`secrets:` block](config.md#secrets). The module uses
-those mappings to declare sops-nix secrets.
-
-Alternatively, provide files with agenix or another secret manager, omit the
-sops-nix import, and set:
+For sops-nix, configure host decryption keys and map every required
+[secret](config.md#secrets) to sops. The module declares them automatically.
+It does not decrypt the quick start's `secrets.age`. With agenix or another
+manager, omit the sops-nix import and set:
 
 ```nix
 services.princo.secretsDir = "/run/princo-secrets";
 ```
 
-Each logical secret path is a file under this directory, for example
-`/run/princo-secrets/users/alice`. `princo plan --node nl` lists the required
-paths and filenames. The quick start's local `secrets.age` store is not
-automatically decrypted by the NixOS module.
+Provide [one file per logical path](config.md#host-side-secret-files), e.g.
+`/run/princo-secrets/users/alice`. Keep plaintext out of the Nix store.
 
-Pass `config` as a Nix path, as above. Secret file references are relative
-to its directory, so include the referenced encrypted files in the source
-available to Nix.
-
-To keep addresses, keys and users out of a public repository, put them in
-a private flake input and pass both files to `config`. The private file
-overrides the public one using the [merge rules](config.md#several-files):
+Pass the config as a path. Referenced encrypted files must be available to
+Nix. To [merge public and private configs](config.md#several-files):
 
 ```nix
 # In flake.nix:
@@ -172,31 +142,12 @@ services.princo.config = [
 ];
 ```
 
-Each file's secret references are relative to its own directory, so the
-private repository can hold its sops files too.
+Deploy with your usual NixOS tool. Evaluation runs `princo plan` to configure
+the firewall, nginx and `security.acme`. On the host, `princo-render.service`
+writes `/run/princo/files` before `princo.service` starts the engine.
 
-Deploy through your usual tool: `nixos-rebuild --target-host`, colmena or
-deploy-rs. The module:
-
-- runs `princo plan` during evaluation to configure the firewall, nginx SNI
-  multiplexer, ACME certificates through `security.acme` (with its
-  `dnsProvider` for DNS-01) and subscription site. A certificate the engine
-  and the site both serve belongs to the `princo-certs` group, which both
-  join;
-- renders the node's files into `/run/princo/files` on the host through
-  `princo-render.service`, keeping decrypted secrets out of the Nix store;
-- runs the engine through `princo.service` and checks its minimum required
-  version.
-
-With [`subscription.rule_sets.url`](config.md#where-profiles-get-rule-sets)
-the module neither builds nor serves the client profiles' rule sets:
-publish them before switching the node serving the subscription, and
-check the address with `princo rule-sets --node <name> --check`.
-
-The node's rule sets are built from the preset its `rule_data` names:
-from nixpkgs, or for `runetfreedom` from princo's pin of its latest release,
-updated weekly. Where `rule_data` is a URL, which Nix can't download without
-a hash, give the data yourself, and the same on every node:
+Rule data presets come from nixpkgs or princo's weekly `runetfreedom` pin.
+For custom URLs, supply hashed data on every node:
 
 ```nix
 services.princo.ruleData.geosite = pkgs.fetchurl {
@@ -205,12 +156,9 @@ services.princo.ruleData.geosite = pkgs.fetchurl {
 };
 ```
 
-The engine and nixpkgs' rule data come from `services.princo.enginePkgs`. With
-princo's flake that is its own nixpkgs input, nixos-unstable, which follows
-engine releases more closely than a stable channel. Make it follow yours with
-`inputs.princo.inputs.nixpkgs.follows`, or set `enginePkgs` or
-`enginePackage` directly; a stable channel may carry an engine older than
-princo needs.
+`services.princo.enginePkgs` defaults to princo's nixpkgs input. It supplies
+the engine, FRP and nixpkgs rule data. Override it or `enginePackage` if
+needed; the module checks the engine's minimum version.
 
 ### Evaluating from another platform
 
@@ -222,136 +170,90 @@ machine instead, select its package set:
 services.princo.planPkgs = inputs.nixpkgs.legacyPackages.aarch64-darwin;
 ```
 
+## Reverse tunnels
+
+In the [two-node example](../examples/tunnels/princo.yaml), traffic exits
+through `nl`, but **nl opens the TCP connection to ru**. Test this direction
+first. SSH deployments require systemd 247+ for credentials. NixOS uses
+`enginePkgs.frp`.
+
+1. Generate the link secret and check both plans. With `ssh` set on both nodes, run
+   the commands below. On NixOS replace the deploy commands with rebuilds. The upstream retries until connected.
+
+   ```bash
+   princo secret gen
+   princo plan --node ru
+   princo plan --node nl
+   princo deploy --node nl
+   princo deploy --node ru
+   ```
+
+2. On `ru`, verify `princo-frps-nl.service` owns TCP 7001 (`sudo ss -ltnp`).
+   Neither backend opens it. Allow **only nl's egress IP** in the host and
+   provider firewalls. Replace this example address:
+
+   ```bash
+   sudo ufw allow proto tcp from 203.0.113.10 to any port 7001
+   ```
+
+3. Check `princo-frpc-ru.service` on `nl`. On `ru`, the loopback `local_port`
+   appears after registration. Never publish it. Compare [FRP and direct
+   checks](config.md#checks), then test a real login through the exit.
+   For [client relays](config.md#relay), republish and refresh profiles.
+
+Rotate with `princo secret gen --force nodes/ru/frp/nl` and redeploy both
+ends. Expect a brief interruption. To switch back, remove the link from
+`tunnels`, redeploy both ends, remove the firewall rule and refresh relayed
+profiles. Server chains alone need no client changes.
+
 ## Sharing port 443
 
-When protocols or HTTPS sites share TCP 443, princo configures an nginx
-stream multiplexer that routes connections by TLS server name (SNI).
-Hysteria2 uses UDP and bypasses it.
+nginx routes TCP by TLS server name (SNI). Hysteria2 uses UDP. Move
+existing HTTPS sites off 443 and add [passthrough](config.md#passthrough)
+targets; each site still terminates TLS and manages its own certificate.
+NixOS rejects nginx virtual hosts that also bind 443.
 
-An existing HTTPS site must listen on a separate local port. Add its domain
-and target to the node:
-
-```yaml
-passthrough:
-  example.com: 127.0.0.1:8443
-```
-
-Configure that site's HTTPS listener on `127.0.0.1:8443`; the multiplexer
-forwards TLS unchanged, so the site still handles its own certificate.
-The NixOS module rejects nginx virtual hosts that also try to listen on 443.
-
-Reality and Naive behind the multiplexer still see each client's own address,
-in their logs and in [`princo stats`](#watching-who-connects), unless Reality
-is over `grpc`, where an app can name another. sing-box no
-longer reads the PROXY protocol, so nginx connects to them transparently: from
-the client's address, to `127.0.0.1` or `::1` as the client's family. The
-engine listens on both, bound to the loopback interface so nothing outside
-reaches it. Replies to those addresses would leave through the network, so
-`princo-loopback.service` adds policy routing that keeps them on loopback,
-for Reality and likewise for Naive and IPv6:
-
-```bash
-ip route replace local 0.0.0.0/0 dev lo table 4430
-ip rule add pref 4430 from 127.0.0.0/8 iif lo ipproto 6 sport 8444 lookup 4430
-```
-
-Table 4430 delivers everything locally. Only the engine's ports behind the
-multiplexer, 8444 for Reality and 8445 for Naive, are affected. Sites, the
-subscription site and passthrough targets see nginx's own address as
-before: `127.0.0.1` on the node, its outgoing address elsewhere. nginx needs
-`CAP_NET_RAW` to bind to the clients' addresses. Debian's nginx keeps it for
-its workers, and the NixOS module grants it.
+Reality and Naive see client addresses via transparent proxying. nginx
+needs `CAP_NET_RAW`; `princo-loopback.service` handles return traffic on
+loopback ports 8444/8445 using routing table 4430. Ordinary HTTPS targets
+see nginx's address.
 
 ## Watching who connects
 
-To see who uses a node, enable `stats` on it, generate its secret and deploy:
-
-```yaml
-nodes:
-  nl:
-    stats: true
-```
+On sing-box nodes set `stats: true`, run `princo secret gen` and redeploy.
+Set `ssh` to an account with SSH forwarding (`ssh -W`); root isn't required.
 
 ```bash
-princo secret gen
-princo deploy --node nl
 princo stats --node nl
+princo stats --node nl --for 1h --user alice --ips
 ```
 
-```text
-node nl: 12 connections open, and the last 1000 closed, the oldest from 2026-11-05 09:14:03
-USER   OPEN  CONNECTIONS  ADDRESSES  UPLOAD   DOWNLOAD
-alice  9     812          3          41.2 MiB  1.9 GiB
-bob    3     200          1          2.1 MiB   88.4 MiB
-```
-
-By default, princo counts what sing-box remembers: the connections open now
-and the last 1000 it closed. `--for 1h` watches the node that long and counts
-only what happens meanwhile, traffic included. `--ips` lists each user's
-addresses, and `--user` shows one user. Many addresses from different
-networks at once suggest a shared subscription; rotate that user's UUID with
-`princo user rotate <name>`, and deploy the nodes before handing out the new
-links: until then they keep the old UUID. Over Reality's `grpc` transport an
-app can name the address it comes from, as sing-box takes it from the
-connection's `X-Forwarded-For` header when there is one: don't judge such a
-node's users by their addresses.
-
-sing-box's API reports the connections on `127.0.0.1:8446`, behind a secret
-at `nodes/<node>/api`. `princo stats` reaches it over the node's `ssh:` with
-`ssh -W`, so the SSH user needs port forwarding, not root. sing-box sends
-each connection's destination along, over that SSH connection; princo skips
-it, so the report says who connected and how much, never where users went.
-Only sing-box nodes report connections.
+The default report counts open connections and the last 1000 closed.
+`--for` measures only the observation window. The API on `127.0.0.1:8446`
+uses `nodes/<node>/api`. Destination data crosses SSH but isn't displayed.
+**Do not rely on source IPs for gRPC:** clients can set `X-Forwarded-For`.
 
 ## Monitoring
 
-With [`monitor`](config.md#monitor) in `princo.yaml`, every node checks
-itself and reports what changed to the channels of `monitor.notify`. For
-Telegram, create a bot with [@BotFather](https://t.me/BotFather), add it to
-the chat, and store its token and the chat's ID:
-
-```yaml
-monitor:
-  notify:
-    ops: { type: telegram }
-  reach:
-    - from: domestic
-```
+Configure [monitor.notify](config.md#notify) and deploy every node.
+For a Telegram channel named `ops`, add a [bot](https://t.me/BotFather)
+to the chat, then run:
 
 ```bash
 princo secret set monitor/ops/token
 princo secret set monitor/ops/chat
-princo secret gen          # the engine API's secret, on nodes with WARP
-princo deploy --node nl    # and every other node
+princo secret gen
 ```
 
-Deploy every node: each one runs its own checks. On the host,
-`princo-monitor.timer` runs `princo host monitor` at the interval, as a
-deploy over SSH and the NixOS module both set up. The rendered
-`monitor.json` holds the channels' secrets, so it is root's alone. The checks'
-states are in `/var/lib/princo/monitor-state.json`; removing that file
-starts them over. A deploy over SSH removes it once `monitor` is gone from
-`princo.yaml`; under the NixOS module it stays.
+`princo-monitor.timer` runs the checks. To inspect without sending alerts,
+run as root on the host:
 
-To see what a node finds right now, without reporting it:
-
-```console
-# princo host monitor --dry-run
-ok   engine
-ok   certificate/nl.example.com: expires in 61 days, on 2027-01-12
-FAIL warp: the test request got no answer
-ok   reach/us
+```bash
+princo host monitor --dry-run    # SSH deployment
+princo host monitor --dry-run --config /run/princo/files/monitor.json  # NixOS
+journalctl -u princo-monitor
 ```
 
-Under the NixOS module, pass the rendered file:
-`princo host monitor --dry-run --config /run/princo/files/monitor.json`.
-`journalctl -u princo-monitor` shows the same lines for every run, and a
-run that couldn't reach a channel fails there.
-
-A node that can't reach `api.telegram.org`, as may happen inside the
-country you watch from, sends its reports through the nodes that can: set
-the channel's [`via`](config.md#notify) to their tag, run
-`princo secret gen` for the node's `nodes/<node>/monitor`, and deploy
-every node, as the ones the reports leave through have to know that UUID.
-The channel's `api`, pointed at a relay of the Bot API the node can reach,
-does without the other nodes.
+Protect `monitor.json`: it contains channel credentials. Removing
+`/var/lib/princo/monitor-state.json` resets alert history. SSH deployment
+removes it when monitoring is disabled; NixOS retains it.

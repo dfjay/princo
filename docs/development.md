@@ -12,12 +12,9 @@ cd princo
 nix develop
 ```
 
-The shell provides Go, golangci-lint, sing-box, xray, age, sops, GoReleaser,
-just and the Nix maintenance tools. If you use direnv, the committed `.envrc`
-loads the same environment after `direnv allow`.
-
-Without Nix, use the Go toolchain specified in [go.mod](../go.mod). Build and
-run the unit tests with:
+The shell includes Go, just, linters, sing-box, Xray, FRP, age, sops and
+release tools. With direnv, run `direnv allow` instead. Without Nix use
+the [required Go toolchain](../go.mod):
 
 ```bash
 go build ./cmd/princo
@@ -35,13 +32,12 @@ go test ./...
 | `just vendor-hash` | Update `nix/package.nix` after dependency changes |
 | `just snapshot` | Build a local release snapshot in `dist/` |
 
-With `sing-box` and `xray` in `PATH`, engine tests also run `sing-box check`
-and `xray run -test` on rendered configs. The NixOS VM test boots a node
-from the fixture fleet. On macOS, the VM checks need a Linux builder.
+With the binaries in `PATH`, tests also run `sing-box check`, `xray run -test`
+and `frps verify`, `frpc verify`. The NixOS test connects two VMs over FRP; macOS
+requires a Linux builder.
 
-CI also runs an SSH deployment end-to-end test. To run it manually, use
-`just e2e user@host` with a **throwaway Debian or Ubuntu host** that already
-has princo installed. The test installs software and changes host services.
+**Only on a throwaway Debian or Ubuntu host** with princo installed:
+`just e2e user@host` changes packages and services.
 
 ## Project structure
 
@@ -64,21 +60,17 @@ has princo installed. The test installs software and changes host services.
 
 ## Dependencies and engine updates
 
-After changing `go.mod`, run `just vendor-hash` to update the Nix package's
-`vendorHash`. CI does this for Dependabot PRs.
+After changing Go dependencies run `just vendor-hash`. For pinned tools:
 
-`princo deploy` installs engine releases pinned in
-[`internal/deploy/engines.go`](../internal/deploy/engines.go). To update one,
-generate its archive checksums, for example:
+1. Generate checksums: `just engine-digests frp 0.72.1` (or `sing-box`, `xray`, `lego`).
+2. Update the version and hashes in [engines.go](../internal/deploy/engines.go),
+   [frp.go](../internal/deploy/frp.go) or [lego.go](../internal/deploy/lego.go).
+3. Review golden diffs before running `just golden`. The
+   [engines workflow](../.github/workflows/engines.yml) checks the pinned
+   engines and FRP as well as nixos-unstable.
 
-```bash
-just engine-digests sing-box 1.14.4
-```
-
-Update the version and checksums in that file, then run `just golden` and
-review the resulting bundle changes. The
-[engines workflow](../.github/workflows/engines.yml) checks rendered configs
-against both the pinned releases and nixos-unstable packages.
+`bundle.Format` is the SSH host contract, separate from YAML `v1`. Bump it
+when an older host would misapply a bundle or misread monitor settings.
 
 ## Releases
 

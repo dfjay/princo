@@ -20,12 +20,14 @@ func TestSplitConfig(t *testing.T) {
 	pub := filepath.Join(t.TempDir(), "princo.yaml")
 	base := `princo: v1
 defaults:
-  reality: { server_name: www.example.com }
-  egress: direct
+  protocols:
+    reality: { server_name: www.example.com }
+  exits: { default: direct }
 nodes:
   fr:
-    hysteria2: { obfs: salamander }
-    reality: { public_key: overridden }
+    protocols:
+      hysteria2: { obfs: salamander }
+      reality: { public_key: overridden }
 secrets:
   shared/*: age:shared.age
 users:
@@ -36,7 +38,8 @@ users:
 nodes:
   fr:
     address: fr.example.com
-    reality: { short_id: "01", public_key: unset }
+    protocols:
+      reality: { short_id: "01", public_key: unset }
 secrets:
   nodes/*: age:nodes.age
 `), 0o644))
@@ -55,7 +58,7 @@ secrets:
 
 	_, stderr, err := princo("secret", "gen")
 	require.NoError(t, err)
-	require.Contains(t, stderr, "nodes.fr.reality.public_key: updated in princo.yaml")
+	require.Contains(t, stderr, "nodes.fr.protocols.reality.public_key: updated in princo.yaml")
 	require.FileExists(t, filepath.Join(priv, "nodes.age"))
 	require.FileExists(t, filepath.Join(priv, "secrets.age"))
 	require.NoFileExists(t, filepath.Join(filepath.Dir(pub), "secrets.age"))
@@ -165,8 +168,8 @@ func TestConfigFilesSave_RestoresOnFailedReplace(t *testing.T) {
 func TestSecretGen_RefusesPublicKeyFromMergeKey(t *testing.T) {
 	private, keyPath, _ := newSecretFixture(t)
 	pub := filepath.Join(t.TempDir(), "princo.yaml")
-	base := "princo: v1\nnodes:\n  fr: { address: fr.example.com, reality: { server_name: www.example.com, short_id: \"01\", public_key: base } }\n"
-	over := "princo: v1\nnodes:\n  fr: { reality: { <<: { public_key: merged } } }\n"
+	base := "princo: v1\nnodes:\n  fr: { address: fr.example.com, protocols: { reality: { server_name: www.example.com, short_id: \"01\", public_key: base } } }\n"
+	over := "princo: v1\nnodes:\n  fr: { protocols: { reality: { <<: { public_key: merged } } } }\n"
 	require.NoError(t, os.WriteFile(pub, []byte(base), 0o644))
 	require.NoError(t, os.WriteFile(private, []byte(over), 0o644))
 
@@ -174,7 +177,7 @@ func TestSecretGen_RefusesPublicKeyFromMergeKey(t *testing.T) {
 	cmd.SetOut(new(bytes.Buffer))
 	cmd.SetErr(new(bytes.Buffer))
 	cmd.SetArgs([]string{"--config", pub, "--config", private, "--key", keyPath, "secret", "gen", "nodes/fr/reality"})
-	require.ErrorContains(t, cmd.Execute(), "nodes.fr.reality.public_key: can't set it where its value comes from")
+	require.ErrorContains(t, cmd.Execute(), "nodes.fr.protocols.reality.public_key: can't set it where its value comes from")
 
 	for path, want := range map[string]string{pub: base, private: over} {
 		data, err := os.ReadFile(path)

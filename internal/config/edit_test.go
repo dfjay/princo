@@ -11,11 +11,12 @@ const editFixture = `princo: v1
 nodes:
   fr:
     address: fr.example.com
-    reality:
-      short_id: 1a3287df
-      public_key: <public key> # sing-box generate reality-keypair
-      private_key: !secret keys/fr
-  us: { address: us.example.com, reality: { public_key: "old" } }
+    protocols:
+      reality:
+        short_id: 1a3287df
+        public_key: <public key> # sing-box generate reality-keypair
+        private_key: !secret keys/fr
+  us: { address: us.example.com, protocols: { reality: { public_key: "old" } } }
 
 users:
   alice: { nodes: [fr, us] }
@@ -30,17 +31,17 @@ client:
 `
 
 func TestSetValue(t *testing.T) {
-	out, ok, err := SetValue([]byte(editFixture), []string{"nodes", "fr", "reality", "public_key"}, "pub-FR_1")
+	out, ok, err := SetValue([]byte(editFixture), []string{"nodes", "fr", "protocols", "reality", "public_key"}, "pub-FR_1")
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Contains(t, string(out), "      public_key: pub-FR_1 # sing-box generate reality-keypair\n")
 
-	out, ok, err = SetValue(out, []string{"nodes", "us", "reality", "public_key"}, "-starts-with-dash")
+	out, ok, err = SetValue(out, []string{"nodes", "us", "protocols", "reality", "public_key"}, "-starts-with-dash")
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Contains(t, string(out), `reality: { public_key: "-starts-with-dash" } }`)
 
-	_, ok, err = SetValue(out, []string{"nodes", "us", "reality", "short_id"}, "x")
+	_, ok, err = SetValue(out, []string{"nodes", "us", "protocols", "reality", "short_id"}, "x")
 	require.NoError(t, err)
 	require.False(t, ok)
 }
@@ -83,11 +84,11 @@ func TestRemoveEntry(t *testing.T) {
 }
 
 func TestEdit_EdgeCases(t *testing.T) {
-	out, ok, err := SetValue([]byte("princo: v1\nnodes:\n  fr:\n    reality:\n      public_key: # later\n"),
-		[]string{"nodes", "fr", "reality", "public_key"}, "pub")
+	out, ok, err := SetValue([]byte("princo: v1\nnodes:\n  fr:\n    protocols:\n      reality:\n        public_key: # later\n"),
+		[]string{"nodes", "fr", "protocols", "reality", "public_key"}, "pub")
 	require.NoError(t, err)
 	require.True(t, ok)
-	require.Equal(t, "princo: v1\nnodes:\n  fr:\n    reality:\n      public_key: pub # later\n", string(out))
+	require.Equal(t, "princo: v1\nnodes:\n  fr:\n    protocols:\n      reality:\n        public_key: pub # later\n", string(out))
 
 	out, err = AddEntry([]byte("princo: v1\nusers:\n  123: {}\n"), "users", "456", "{}")
 	require.NoError(t, err)

@@ -2,50 +2,28 @@
 
 [← README](../README.md) · [Deployment guide](deployment.md)
 
-`princo.yaml` describes your servers, who can use them, and how traffic is
-routed. Start from the [minimal fleet](../examples/minimal/princo.yaml), or
-explore the [test fixture](../testdata/fleet/princo.yaml) for WARP, chains,
-custom DNS and both engines.
-
-Unknown YAML fields are errors. After parsing, princo checks references and
-settings together and reports the validation problems it finds in one pass.
-
-[Defaults](#defaults) · [Nodes](#nodesname) · [Users](#usersname) ·
-[Client profiles](#client) · [Rules](#rules) · [Rule data](#rule_data) ·
-[DNS](#dns) · [Engines](#engines) · [Subscriptions](#subscription) ·
-[Monitor](#monitor) · [Secrets](#secrets) · [Several files](#several-files)
+Start from [one node](../examples/minimal/princo.yaml), [a reverse tunnel](../examples/tunnels/princo.yaml)
+or the [full fleet](../testdata/fleet/princo.yaml). Examples below are
+fragments unless they start with `princo: v1`. Validate without decrypting
+secrets: `princo -c princo.yaml plan --node nl`.
 
 ## File structure
 
-The top-level sections are:
+Each file needs `princo: v1`. Unknown fields are errors. Names of nodes,
+users, proxies, exits and groups use lowercase letters, digits, `-` and
+`_`, starting and ending with a letter or digit.
 
-```yaml
-princo: v1          # schema version, required
-defaults: {}        # inherited by every node
-nodes: {}           # servers
-users: {}           # who may connect, and where
-client: {}          # the profile users' apps get
-secrets: {}         # where secrets live
-# subscription:    # optional site users import profiles from
-#   node: nl
-#   domains: [subs.example.com]
-# certificates: {}  # wildcards and certificates issued elsewhere
-# rule_data: runetfreedom  # where geoip: and geosite: data comes from
-# monitor: {}       # nodes check themselves and report what changed
-```
+| Task | Sections |
+| --- | --- |
+| Define servers | [defaults](#defaults), [nodes](#nodesname), [engines](#engines), [certificates](#certificates) |
+| Choose where traffic leaves | [exits](#exits), [proxies](#proxies), [WARP](#warp), [reverse tunnels](#tunnels) |
+| Grant access | [users](#usersname), [secret paths](#secret-values), [storage](#secrets), [several files](#several-files) |
+| Build profiles | [client](#client), [groups](#clientgroupsname), [selectors](#node-selectors), [relay](#relay), [subscription](#subscription) |
+| Route traffic | [rules](#rules), [rule data](#rule_data), [DNS](#dns) |
+| Check health | [monitor](#monitor), [notifications](#notify), [checks](#checks) |
 
-This is an outline; add your nodes and users before rendering. Omit optional
-sections you do not need. By default, nodes use sing-box with direct egress,
-and unmatched client traffic goes directly unless `client.final` selects a
-proxy group.
-
-Names of nodes, users and client groups appear in links, tags and file
-paths, so they are lowercase letters, digits, `-` and `_`, starting and
-ending with a letter or digit; keep them short, like `fr` or `alice`.
-
-Use `princo --config PATH plan --node <name>` to validate settings and inspect
-host requirements without decrypting secrets. Render with
-`princo --config PATH render --node <name>` once credentials are available.
+By default servers use sing-box and exit directly. **Set `client.final`
+to a group** to proxy unmatched client traffic.
 
 ## Secret values
 
@@ -56,30 +34,25 @@ can be shared without exposing them.
 | Path | Value |
 | --- | --- |
 | `users/<user>` | the user's UUID |
+| `proxies/<name>/{username,password}` | the provider's credentials for a [proxy](#proxies) with `auth: true` |
 | `nodes/<node>/reality` | the node's Reality private key |
 | `shared/hysteria2_obfs` | the Hysteria2 obfuscation password, shared by nodes with `obfs` |
 | `nodes/<node>/warp/{private_key,ipv4,ipv6}` | the node's WARP account |
-| `nodes/<node>/chain` | the UUID a chained node uses on its upstream |
-| `nodes/<node>/api` | the secret of the engine's API, with `stats: true` or, on a node with `egress: warp`, [`monitor`](#monitor) |
+| `nodes/<node>/frp/<upstream>` | shared secret for one [reverse tunnel](#tunnels) |
+| `nodes/<node>/chain` | the secret for hops to a node's primary exit |
+| `nodes/<node>/chains/<upstream>/<exit>` | the secret for a [named exit on another node](#chaining-to-an-exit) |
+| `nodes/<node>/api` | sing-box API secret for `stats: true` or WARP [monitoring](#monitor) |
 | `nodes/<node>/monitor` | the UUID a node sends its reports with through the nodes of a channel's [`via`](#notify) |
 | `monitor/<channel>/token`, `monitor/<channel>/chat` | the bot and the chat of a Telegram channel of [`monitor`](#monitor) |
 | `monitor/<channel>/url` | the URL of a webhook channel of [`monitor`](#monitor) |
 
-`princo secret gen` generates every missing one it can: UUIDs, Reality key
-pairs (writing the public half to the node's `reality.public_key`) and the
-Hysteria2 obfuscation password. WARP credentials come from an existing account,
-and the monitor's channels have their own.
+`princo secret gen` fills in missing UUIDs, Reality keys, API and tunnel
+secrets and Hysteria2 passwords. Supply WARP, proxy, DNS provider and
+notification credentials yourself.
 
-To use another path, set the field to `!secret <path>`: for example, two
-nodes can share a Reality key with `private_key: !secret shared/reality`.
-A path consists of segments containing letters, digits, `-` and `_`,
-separated by `/`. Literal secret values are also accepted, but expose the
-credential in the config.
-
-Storage locations belong in the [`secrets:` block](#secrets).
-`!secret sops:<file>#<key>` and `!secret age:<file>#<key>` are no longer
-supported. Replace them with a logical path, then map it to the same
-storage location in `secrets:`.
+Override a field's path with e.g. `private_key: !secret shared/reality`.
+Path segments use letters, digits, `-` and `_`. Map paths to files under
+[secrets](#secrets). Literal credentials expose them in the config.
 
 ## `defaults`
 
@@ -89,28 +62,29 @@ Every node inherits these; a node's own value wins.
 | --- | --- | --- |
 | `engine` | `sing-box` | what the nodes run: `sing-box` or `xray` (see [Engines](#engines)) |
 | `acme_email` | — | the email ACME certificates are registered with |
-| `reality` | — | default `server_name`, `target`, `short_id` of `reality` blocks, and the values of their `transports` |
-| `hysteria2` | — | default `masquerade`, `obfs`, `obfs_password` of `hysteria2` blocks |
-| `egress` | `direct` | see `nodes.<name>.egress` |
+| `protocols.reality` | — | default `server_name`, `target`, `short_id` of `reality` blocks, and the values of their `transports` |
+| `protocols.hysteria2` | — | default `masquerade`, `obfs`, `obfs_password` of `hysteria2` blocks |
+| `exits.default` | `direct` | inherited [primary exit](#exits); named exits belong to individual nodes |
 | `dns` | — | see [DNS](#dns); a node's block replaces the default block |
 | `rules` | — | see [Rules](#rules); a node's `rules`, even empty, replace them |
 | `log` | `warn` | the engine's log level: `debug`, `info`, `warn`, `error` or `none` |
 | `stats` | `false` | report connections to [`princo stats`](deployment.md#watching-who-connects) (sing-box only); its API's secret is at `nodes/<node>/api` |
 
-A protocol block in `defaults` only supplies values: a node serves a
-protocol when it has its own block, even an empty one (`hysteria2: {}`).
-The same goes for the blocks of `reality.transports`.
+A block in `defaults.protocols` supplies values but does not enable a
+protocol. Enable it under the node's `protocols`, even with an empty
+block (`hysteria2: {}`). The same goes for `reality.transports`.
 
 ## `nodes.<name>`
 
 | Field | Description |
 | --- | --- |
 | `address` | the host name or IP apps connect to; required for `reality` and `hysteria2` |
-| `reality` | serve VLESS-Reality over TCP 443, by its `transports` |
-| `hysteria2` | serve Hysteria2 over UDP 443 |
-| `naive` | serve NaiveProxy over TCP 443 |
-| `egress` | where traffic leaves: `direct`, `warp`, or another node's name |
-| `warp` | the WARP account for `egress: warp` (*secret* fields) |
+| `protocols.reality` | serve [VLESS-Reality](#reality) over TCP 443, by its transports |
+| `protocols.hysteria2` | serve [Hysteria2](#hysteria2) over UDP 443 |
+| `protocols.naive` | serve [NaiveProxy](#naive) over TCP 443 |
+| `exits` | [primary and named exits](#exits) on the same listeners |
+| `tunnels` | [reverse tunnels](#tunnels) for specific hops to other nodes |
+| `warp` | the WARP account for any exit through WARP (*secret* fields) |
 | `tags` | labels client groups select nodes by |
 | `ipv6` | defaults to `true`; set `false` when the node has no IPv6, so the client refuses IPv6 destinations and AAAA answers for traffic routed through it; for the user's own network see [`client`](#client) |
 | `passthrough` | other TLS sites on 443: `host: target` (see below) |
@@ -131,51 +105,18 @@ and Naive over TCP, Hysteria2 over UDP.
 | `private_key` | *secret*, `nodes/<node>/reality` |
 | `transports` | how VLESS travels inside Reality: `tcp` alone by default (see [below](#transports)) |
 
-Whoever connects without being a client, a scanner included, gets
-`server_name`'s site. By default that is someone else's, while the node's
-own domain points at it. With self-steal, the node imitates a site of its
-own instead, so its name, certificate and site agree:
-
-```yaml
-nodes:
-  fr:
-    address: fr.example.com
-    reality:
-      server_name: fr.example.com
-      target: 127.0.0.1:8443   # an HTTPS site for fr.example.com on the node
-```
-
-The site is yours to serve, with a certificate for `server_name`. Reality
-uses it for clients' handshakes too, so it must speak TLS 1.3 with X25519
-key exchange, as nginx does by default, and should speak HTTP/2; check it
-with `curl -v --resolve <server_name>:<port>:<host> https://<server_name>:<port>/`.
-Hysteria2's default masquerade, `https://<server_name>`, reaches it too.
-`server_name` can't be a name the multiplexer sends elsewhere: drop a
-`passthrough` entry for it and set `target` to that entry's address.
-Nor can `target` be Reality itself, on 443 of the node or `127.0.0.1:8444`
-behind the multiplexer: the handshake would come back around. princo
-catches the node's address and loopback, but doesn't resolve names, so a
-`target`, or a `server_name` without one, mustn't be another name of the
-node on 443; for self-steal, always set `target`.
+To serve your own site to unauthenticated connections, set `server_name`
+to its domain and `target` to a separate HTTPS listener such as
+`127.0.0.1:8443`. It needs a matching certificate, TLS 1.3 and X25519;
+HTTP/2 is recommended. Do not route that name elsewhere via `passthrough`
+or point the target back at Reality, even through a DNS alias. princo checks
+addresses without resolving names.
 
 #### `transports`
 
-Reality is the TLS layer; a transport is how VLESS travels inside it. Each
-block of `transports` enables one, on the same port, server name and keys:
-
-```yaml
-nodes:
-  fr:
-    reality:
-      transports:
-        grpc: { service_name: a1b2c3 }
-  fi:
-    engine: xray
-    reality:
-      transports:
-        tcp: {}
-        xhttp: { path: /f7Kq2m }
-```
+Set `protocols.reality.transports` to a mapping, e.g.
+`{ tcp: {}, xhttp: { path: /f7Kq2m } }` on Xray. Only listed transports
+are enabled. Write `tcp: {}`, not `tcp:`.
 
 | Transport | Fields | Description |
 | --- | --- | --- |
@@ -183,37 +124,10 @@ nodes:
 | `grpc` | `service_name` (required) | VLESS in gRPC streams over HTTP/2, many connections in one; no Vision. The name uses letters, digits, `.`, `_`, `~`, `-` |
 | `xhttp` | `path` (required), `mode` (`auto`) | VLESS in HTTP requests; no Vision. `path` is like `/f7Kq2m`, each `/`-separated segment of letters, digits, `.`, `_`, `~`, `-`; `mode` is how apps carry the upload: `auto`, `packet-up`, `stream-up` or `stream-one` |
 
-With `transports`, a node serves what it lists: name `tcp` to keep it,
-as `tcp: {}`. A block without a value, `tcp:` or `transports:` itself, is
-an error rather than a guess.
-Which transports a node can serve, and serve together, depends on its
-engine (see [Engines](#engines)): sing-box serves one, xray one or `tcp`
-with `xhttp`, where whatever isn't VLESS on the TLS stream falls back to
-the XHTTP inbound.
-
-Vision keeps a connection from looking like TLS inside TLS, so prefer
-`tcp` where it gets through. Xray deprecates its gRPC transport in favour
-of XHTTP and warns of it at start; gRPC is the one transport besides `tcp`
-that sing-box, and so the client profiles, speak.
-
-Every transport has its share link. Profiles get a member for each one
-sing-box speaks, `reality` for `tcp` and `reality-<transport>` for the
-others among the node's [protocols](#label), so a node that changes
-transport changes that member, and a group's `default` has to name the new
-one. A node with
-no protocol sing-box speaks, as `xhttp` alone, is in share links only; a
-[group](#clientgroupsname) whose nodes are all such for some user needs a
-`fallback` that leads to `direct` or to a group the user has nodes in, as
-it would otherwise send that user's traffic directly unasked.
-
-On a sing-box node, an app connecting over `grpc` can name the address it
-comes from, which is then the one [`princo stats`](deployment.md#watching-who-connects)
-shows for it: there the addresses tell nothing about who shares a
-subscription. Whatever
-else connects to the node, a [chain](#egress) hop, a
-[relayed](#relay) connection or a [monitor](#monitor)'s reports, takes the
-first of `tcp`, `grpc`, `xhttp` that the node serves and its own engine
-speaks.
+See [engine support](#engines). Chains, relays and monitor reports choose
+the first shared transport in order: TCP, gRPC, XHTTP. Each has a share
+link, but sing-box profiles omit XHTTP. If a user's only nodes in a group
+are unsupported, configure a [fallback](#clientgroupsname).
 
 ### `hysteria2`
 
@@ -223,15 +137,9 @@ speaks.
 | `obfs` | `salamander` or `gecko` to obfuscate the traffic; `none` by default, or to turn off a default. Gecko is experimental, and few apps besides recent sing-box and Hysteria clients support it |
 | `obfs_password` | with `obfs`: *secret*, `shared/hysteria2_obfs` |
 
-Without `obfs`, the node is an HTTP/3 server: apps authenticate, and
-anyone else gets the `masquerade` site. Obfuscation scrambles every packet,
-which helps where QUIC itself is blocked, but the node no longer looks like
-an HTTP/3 server and has no site to show, so `masquerade` can't be set with it.
-A node takes the defaults that fit its mode: `masquerade` without `obfs`,
-`obfs_password` with it.
-
-Hysteria2 needs a [certificate](#certificates) for `address`, so `address`
-must then be a domain pointing at the node.
+Use either `masquerade` (HTTP/3) or `obfs`, never both. Only defaults
+matching the chosen mode apply. Hysteria2 needs a domain in `address`
+and a matching [certificate](#certificates).
 
 ### `naive`
 
@@ -239,55 +147,158 @@ must then be a domain pointing at the node.
 | --- | --- |
 | `domain` | the domain Naive is served on; needs a [certificate](#certificates) and a DNS record pointing at the node |
 
-### `egress`
+### `exits`
 
-- `direct`: out of the node itself.
-- `warp`: through Cloudflare WARP, with the node's `warp` account.
-- `<node>`: through another node over VLESS-Reality (a chain). The
-  upstream needs `reality` with a [transport](#transports) this node's
-  engine speaks; the hop uses the *secret* `nodes/<node>/chain`
-  as its UUID there. Chains may be longer than one hop but can't loop.
+`exits.default` applies to every user of the node. It inherits
+`defaults.exits.default` or `direct`. A named exit needs `via` and `users`:
+`all` or a nonempty list of that node's users. Only named exits take `users`.
 
-For example, on a node named `relay`, `egress: fr` sends traffic through
-`fr` using the credential at `nodes/relay/chain`.
+| Destination | Traffic leaves through |
+| --- | --- |
+| `direct` | This node |
+| `warp` | This node's [WARP account](#warp) |
+| `proxy:home` | An [external gateway](#proxies) dialed directly, never via another exit |
+| `fr` or `fr:default` | The primary exit on `fr` |
+| `fr:residential` | A named exit on `fr` |
+
+#### Chaining to an exit
+
+Clients can use any protocol on the entry. Each server hop requires a
+compatible [Reality transport](#transports) on the next node. With the
+[home proxy](#proxies) below and WARP on `fr`:
+
+```yaml
+nodes:
+  fr:
+    exits:
+      default: direct
+      warp: { via: warp, users: all }
+      residential: { via: proxy:home, users: [alice] }
+  de:
+    tags: [entry]
+    exits:
+      france: { via: fr, users: all }
+      france-warp: { via: fr:warp, users: all }
+      france-home: { via: fr:residential, users: [alice] }
+
+client:
+  groups:
+    proxy:
+      nodes: tag:entry
+      exits: [default, france, france-warp, france-home]
+  final: proxy
+```
+
+Alice can select `de-reality · france-home` to reach `home` through `de`
+and `fr`. The upstream authenticates the chain, not Alice.
+
+- `users: all` allows transit without a direct login on the upstream.
+  Explicit allowlists restrict transit too. princo checks every hop and
+  rejects cycles through the same node and exit.
+- Run `princo secret gen` for hop credentials. For paths to a named exit,
+  login UUIDs depend on the hop secret, entry routes and authorized users,
+  not list order. Changing access requires [updating both ends](deployment.md#rolling-out-chain-changes).
+
+### `tunnels`
+
+Use [FRP](https://github.com/fatedier/frp) when `nl` can dial `ru` but
+`ru` cannot dial `nl`. Declare the link on the entry:
+
+```yaml
+nodes:
+  ru:
+    exits: { default: nl }
+    tunnels:
+      nl: { type: frp, listen_port: 7001 }
+```
+
+| Field | Meaning |
+| --- | --- |
+| `type` | Required: `frp` |
+| `listen_port` | TCP on `ru`. [Allow only nl's source IP](deployment.md#reverse-tunnels). |
+| `local_port` | TCP on `127.0.0.1`. Never expose it. Default: stable hash of both names in 10000–29999. |
+
+Ports on an entry must be distinct, 1024–65535 excluding 8443–8447.
+Avoid local Reality and passthrough targets. Check `plan` under `frp`;
+override `local_port` if occupied.
+
+The tunnel changes **how a hop connects**, not which exit it uses. It
+carries Reality chains, monitor reports and [client relays](#relay) to
+the named upstream. At least one such use is required. For relay alone,
+omit `exits`. Each link has a pinned TLS certificate and token. If it
+fails, princo does not retry the public path; an automatic client group
+can still select a different member.
+
+See [two-node example](../examples/tunnels/princo.yaml), [engine compatibility](#engines)
+and [rollout](deployment.md#reverse-tunnels).
+
+### `proxies`
+
+Define gateways at the top level. For `auth: true`, store credentials
+with `princo secret set proxies/home/username` and
+`princo secret set proxies/home/password`.
+
+```yaml
+proxies:
+  home: { type: socks5, address: gateway.example.com:1080, auth: true }
+```
+
+| Field | Description |
+| --- | --- |
+| `type` | `http` (HTTP CONNECT), `https` (CONNECT over TLS) or `socks5` |
+| `address` | gateway as `host:port`, e.g. `[2001:db8::1]:3128` |
+| `auth` | `false` by default, e.g. if the provider allows the node's IP; `true` for username and password |
+| `username`, `password` | *secret*, with `auth: true`; use `!secret` to override the conventional paths |
+| `udp` | `false` by default; enable only if the SOCKS5 provider supports UDP ASSOCIATE |
+
+Only `https` encrypts proxy authentication. Unsupported UDP (including
+QUIC) is rejected; use DNS over HTTPS with TCP-only exits. This does not
+restrict the client's protocol into the node. A failed gateway never
+falls back to WARP or direct.
+
+### Offering named exits
+
+With the `home` proxy above and a [WARP account](#warp) on `nl`:
+
+```yaml
+nodes:
+  nl:
+    exits:
+      default: direct
+      warp: { via: warp, users: all }
+      residential: { via: proxy:home, users: [alice] }
+
+client:
+  groups:
+    proxy: { nodes: all, exits: [default, warp, residential] }
+  final: proxy
+```
+
+Alice can choose all three exits. Bob gets only `default` and `warp`.
+Groups control presentation, **not access**. Profiles and share links
+contain authorized variants, not gateway credentials.
+
+- Each user/exit login derives from the user UUID, node and exit name.
+  `user rotate` revokes all variants after redeploy. `stats --user alice`
+  includes `alice.residential`. Remove explicit references before `user remove`.
+- Node `reject` and `sniff` rules apply to every exit. Node `direct` rules
+  apply only to primary routes. Use `rules: []` to clear inherited rules,
+  or retain only rejections.
 
 ### `warp`
 
-For `egress: warp`, provide an existing WARP account. princo reads its
-credentials; it does not register an account.
-
-| Field | Conventional secret path | Description |
-| --- | --- | --- |
-| `private_key` | `nodes/<node>/warp/private_key` | WireGuard private key |
-| `ipv4` | `nodes/<node>/warp/ipv4` | WARP interface IPv4 address |
-| `ipv6` | `nodes/<node>/warp/ipv6` | WARP interface IPv6 address |
-
-All three fields are *secret* and can be omitted when stored at their
-conventional paths. Some accounts also need `reserved`, the 3 bytes of
-their client ID, e.g. `reserved: [12, 34, 56]`.
-
-`endpoint` overrides the WARP peer, `engage.cloudflareclient.com:2408` by
-default. Cloudflare also answers on UDP 500, 1701 and 4500, useful where 2408
-is blocked, e.g. `endpoint: engage.cloudflareclient.com:4500`. Bracket IPv6
-addresses: `"[2606:4700:d0::a29f:c001]:4500"`.
+Supply an existing WARP account under the [conventional paths](#secret-values):
+`private_key` (WireGuard), `ipv4` and `ipv6`. Set `reserved: [12, 34, 56]`
+if the account requires a three-byte client ID. `endpoint` defaults to
+`engage.cloudflareclient.com:2408`. Alternative UDP ports include 500,
+1701 and 4500. Bracket IPv6 hosts.
 
 ### `passthrough`
 
-The node multiplexes 443 by TLS server name: Naive's domain and the
-subscription domains go to their servers, the rest to Reality. Other HTTPS
-sites on the same host join through `passthrough`:
-
-```yaml
-passthrough:
-  example.com: 127.0.0.1:8443   # the site listens there, not on 443
-  static.example.net: 203.0.113.7:443   # or another host, by its IP
-```
-
-The multiplexer passes connections on as they are, and Reality and Naive
-still see each client's address: nginx connects to them from it. Targets
-see nginx's own address; give another host by IP, as nginx resolves no
-names there. Hysteria2 is UDP and bypasses it.
-See [Sharing port 443](deployment.md#sharing-port-443) for host setup.
+Forward TLS unchanged by server name, e.g.
+`passthrough: { static.example.net: "203.0.113.7:443" }`. Use an IP,
+not a DNS name. For a local HTTPS site use a separate listener such as
+`127.0.0.1:8443`. See [sharing port 443](deployment.md#sharing-port-443).
 
 ## `users.<name>`
 
@@ -297,31 +308,19 @@ See [Sharing port 443](deployment.md#sharing-port-443) for host setup.
 | `uuid` | *secret*, `users/<name>` |
 | `client` | the user's own profile settings, merged over [`client`](#client) |
 
-A user's `client:` takes the fields of `client:` and merges over it as
-[several files](#merge-rules) do: mappings key by key, lists replaced
-whole. For example, a router, with nobody to pick a node, uses whichever
-works:
+Per-user settings follow the [merge rules](#merge-rules). For example,
+to enable automatic selection for one user in an existing `select` group:
 
 ```yaml
-client:
-  groups:
-    select: { nodes: all }
-  final: select
-
 users:
   router:
     nodes: [fr, us]
-    client:            # select picks a working node; final stays select
+    client:
       groups:
         select: { auto: true, default: auto }
 ```
 
-The subscription site serves each user their own profile. What a device
-runs on is no user's setting, as one user has several: see
-[platforms](#platforms).
-
-Manage users with `princo user add`, `rotate` and `remove`; see
-[Writing secrets](#writing-secrets).
+[Manage users](#writing-secrets) · [Platform profiles](#platforms)
 
 ## `client`
 
@@ -337,118 +336,86 @@ The sing-box profile users import.
 | `log` | the app's log level, as for nodes; `warn` by default |
 | `ipv6` | whether the user's own network has IPv6, for traffic that leaves directly; unset, the app checks (see below) |
 
-Traffic that leaves directly, by a `direct` rule, a `direct` `final` or a
-group that falls back to `direct` or offers it, has only the IPv6 of the
-network the device is on. While the default interface has no global IPv6
-address, or the app can't tell, the app refuses IPv6 to the IPs of those
-rules, `ip:private` aside, and answers no AAAA for their domains, so apps
-use IPv4. Set `ipv6: false` for a network that has an address but no
-working IPv6, and `ipv6: true` to never refuse. Nodes with `ipv6: false`
-are refused IPv6 the same way, always.
+**IPv6.** By default the app checks the local interface for direct traffic.
+Use `ipv6: false` for broken IPv6 or `true` to skip detection. For proxied
+traffic the profile checks possible exit nodes, not transport-only hops.
+One IPv4-only member limits the group. Where IPv6 is unavailable, the
+client suppresses AAAA answers and rejects IPv6 destinations (except
+private IPs). DNS sees domains before connections reveal IPs or ports,
+so mixed rules can conservatively suppress IPv6.
 
-AAAA answers follow the domains of `rules` and `final`, whichever DNS
-server answers. What an earlier rule sends where IPv6 works keeps it, as far
-as the rule is known at that point: a name's lookup knows only domains, and
-a connection's first packet only IPs, ports and networks. So a rule matching
-IPs or ports ahead of one matching domains leaves its domains without AAAA,
-and a rule matching domains ahead of one matching IPs leaves its IPs
-refused.
-
-At `info` and `debug`, sing-box, in the app or on a node, logs every
-destination it connects to. The client's level reaches every user's app with the next
-subscription update; raise it for diagnosis and lower it afterwards.
+**Logs.** sing-box `info` and `debug` log destinations. Client settings
+propagate on subscription refresh. Lower the level after diagnosis.
 
 ### `label`
 
-A node's protocol is known by two names. In `princo.yaml` it is its ID,
-`<node>/<protocol>`, whatever apps show for it: `fr/reality`, `fr/reality-grpc`,
-`fr/hysteria2`, `fr/naive`, and `fr/reality@ru` through a
-[relay](#relay). Reality is `reality` over `tcp` and
-`reality-<transport>` over another [transport](#transports).
+Use stable **member IDs** in group defaults: `fr/reality`,
+`fr/reality-grpc`, `fr/hysteria2`, `fr/naive` or e.g.
+`fr/reality:residential@ru` for a named exit via a relay.
 
-Apps show what `label` makes of it, as the member's name in a profile and
-as the share link's name:
+`client.label` controls display names, not IDs. Include `{node}` and
+`{protocol}`, optionally `{user}`. Example: `"{node} · {protocol}"`.
+Names must be unique, including group names, `<group>-auto` and `direct`.
+No control characters, surrounding spaces or `@` (reserved for relays).
+Changing labels or transports can reset app selections.
 
-```yaml
-client:
-  label: "{node} · {protocol}"   # fr · reality-grpc
-```
+### Node selectors
 
-| Field | Is |
+Client groups (`nodes`, `relay`), monitor checks (`from`, `to`) and
+notification channels (`via`) use the same selectors:
+
+| Value | Meaning |
 | --- | --- |
-| `{node}` | the node's name; required |
-| `{protocol}` | `reality`, `reality-grpc`, `reality-xhttp`, `hysteria2` or `naive`; required |
-| `{user}` | the user's name |
+| `all` | every node |
+| `[nl, us]` | exactly these node names, not tags; a nonempty list without duplicates |
+| `tag:europe` | nodes with `tags: [europe]` |
+| `"!tag:domestic"` | nodes without that tag; quote the leading `!` in YAML |
 
-A label can't have an `@`, which sets a relay apart: through `ru`, the
-member above is `fr · reality-grpc@ru`. Nor can it have control characters,
-or a space at either end. Everything a user is shown needs a name of its
-own, so a label mustn't make two share links alike, or a member look like
-a group, its `<group>-auto` or `direct`.
+A selector filters nodes, not their order. A user's `nodes` list still
+determines profile order and permissions; it takes literal names only.
+Leave it out to allow every node. Write `[nl]` to select the node or
+`tag:nl` to select a tag. Bare names and unknown tags are errors, including
+in negated selectors. A tag is matched literally after the first `tag:`.
 
-Apps remember what was selected in a group by these names, so changing
-the label, as changing a node's transport, has users select again.
+When a user's final route, routing rule or DNS server refers to a group,
+that user needs an accessible member or a fallback chain that leads to
+one. To permit direct traffic instead, explicitly set `fallback: direct`.
+An unused empty group is omitted from the profile.
 
 ### `client.groups.<name>`
 
 | Field | Default | Description |
 | --- | --- | --- |
-| `nodes` | `all` | members: `all`, `<tag>`, or `!<tag>` (without the tag) |
+| `nodes` | `all` | members matching a [node selector](#node-selectors) |
+| `exits` | `[default]` | ordered [exits](#exits) per node. Inaccessible or absent entries are omitted. If a user has none in an explicit list, set a `fallback` or give them a different group. `auto` probes all included exits, which can cost traffic. |
 | `relay` | — | nodes the members are also offered through, selected like `nodes` (see below) |
 | `default` | `first`, or `auto` with `auto` | the preselected member: `first`, `auto`, `direct`, or a member's [ID](#label) such as `fr/reality`, of a node and a protocol the group offers; `direct` needs `include_direct`. Users who haven't got that node get `first` |
 | `include_direct` | `false` | also offer `direct` |
 | `auto` | `false` | add a member, `<group>-auto`, that tests the others and uses the fastest working one |
 | `fallback` | — | a group or `direct` to use when the user has no members here |
 
-Every node a user may use contributes one member per protocol, named by
-the [`label`](#label): `fr-reality`, `fr-hysteria2`, `fr-naive`, and
-`fr-reality-grpc` for Reality over gRPC. XHTTP has no member, as sing-box
-doesn't speak it. `direct` is reserved.
-
-For example, tag a node with `tags: [europe]`, then use a group with
-`nodes: europe` to offer its protocols. Quote negated selectors in YAML:
-`nodes: "!europe"`.
-
 #### `relay`
 
-Where a network lets connections through to some nodes only, such as those
-in its own country, `relay` offers the others through them:
+Offer a Reality connection through another node alongside the direct one:
 
 ```yaml
-nodes:
-  ru: { tags: [domestic], egress: direct }   # reality, address: as usual
-
 client:
   groups:
-    select:
-      nodes: "!domestic"
-      relay: domestic
+    abroad: { nodes: [fr], relay: [ru] }
+  final: abroad
 ```
 
-A user of `fr` and `ru` then has `fr-reality@ru` beside `fr-reality`: the
-app connects to `ru`, and inside that connection to `fr` as usual. The
-network sees a connection to `ru`. `ru` sees one to `fr` that it can't
-read, and `fr` still sees the user, with `ru`'s address.
+`fr-reality@ru` connects to `ru`, then authenticates the user on `fr`
+inside that connection. Unlike a server chain, the relay cannot read the
+inner stream. IPv6 follows `fr`. Both nodes must support Reality over TCP
+or gRPC. Other protocols are offered directly only.
 
-- The relayed members come after the others, named as the member with
-  `@<relay>` after it, one for each relay the user may use. With `auto`, the app takes whichever
-  works, so a profile goes on working where only the relay is in reach.
-- Both hops are VLESS-Reality: the relay and the member each need
-  `reality` with a [transport](#transports) sing-box speaks, and a
-  member's other protocols are offered straight only. Over gRPC the
-  member is `fr-reality-grpc@ru`.
-- Nodes need nothing for it. The relay treats the connection like any
-  other of the user's, so its `rules` and `egress` must let it out to the
-  member's `address` on port 443: `egress: direct` does.
-- A relay needn't be among the group's `nodes`, and `relay` doesn't put it
-  there: above, `select` offers `fr` through `ru` but not `ru` itself. Its
-  users may still leave through it where another group offers it.
-- IPv6 follows the member: a relay with `ipv6: false` still carries IPv6
-  to a member that has it.
-
-Unlike a [chain](#egress), which sends everything a node receives to one
-upstream, this leaves the choice to the app and the relay unable to read
-what it carries.
+- **Access:** any user allowed on both nodes can relay, even if a group
+  doesn't advertise it. `relay` does not add `ru` as a standalone member.
+- **Without a tunnel:** `ru`'s rules and primary exit must allow `fr` on TCP 443.
+- **With a [tunnel](#tunnels):** the entry authenticates a dedicated hop
+  that can reach only the upstream's Reality listener. Republish profiles
+  after adding, removing or changing the local port of a tunnel.
 
 ## Rules
 
@@ -463,22 +430,14 @@ rules:
   - { match: [geosite:category-ru, geoip:ru], action: direct }
 ```
 
-Users can't connect to the node's private and loopback addresses, so they
-can't reach its own services or network: sing-box nodes refuse them before
-the node's rules, and xray's freedom outbound refuses them itself.
+Both engines protect local services. On sing-box, chained and proxy
+outbounds pass domains to the upstream, so IP rules on those paths only
+see literal IP destinations. Direct exceptions still reject private
+addresses. Xray checks private addresses before proxying but the gateway
+can resolve names differently. Block private destinations at the gateway too.
 
-`ip:` and `geoip:` match the addresses of domains too, except on sing-box
-nodes chaining to another: they leave domains to the upstream, so their IP
-rules match only connections to IP addresses. Domains they send `direct`
-are still resolved there and refused if private.
-
-Client rules can route through a group defined in `client.groups`:
-
-```yaml
-client:
-  rules:
-    - { match: [geosite:category-ru, geoip:ru], via: ru-select }
-```
+Client rules can select a group, e.g.
+`{ match: [geoip:ru], via: ru-select }`.
 
 | Field | Description |
 | --- | --- |
@@ -498,28 +457,17 @@ Conditions are `kind:value`:
 | `network` | `network:udp` (`tcp`, `udp`, `icmp`) |
 | `protocol` | `protocol:bittorrent` (`tls`, `http`, `quic`, `bittorrent`); on nodes, after a `sniff` rule |
 
-Hosting providers act on abuse complaints, which torrents shared through a
-node attract. To refuse the torrent traffic sniffing recognizes (encrypted
-or obfuscated BitTorrent can get past it):
-
-```yaml
-rules:
-  - { action: sniff }
-  - { match: [protocol:bittorrent], action: reject }
-```
+For example, `{ match: [protocol:bittorrent], action: reject }` after
+`sniff` blocks recognized BitTorrent, not encrypted or disguised traffic.
 
 ## `rule_data`
 
-Where the data of `geoip:` and `geosite:` conditions comes from. Every node
-and client profile is built from the same data, so the countries a client
-routes by are those its node goes by; a node refusing `geoip:ru` won't get
-the Russian traffic a client takes for foreign.
+`rule_data: runetfreedom` selects the default preset for both datasets.
+To mix sources use a mapping instead:
 
 ```yaml
-rule_data: runetfreedom           # both kinds from one preset (the default)
-
 rule_data:
-  geoip: dbip                     # or each kind on its own
+  geoip: dbip
   geosite: https://example.org/geosite.dat
 ```
 
@@ -530,20 +478,11 @@ rule_data:
 | `v2fly` | [v2fly/geoip](https://github.com/v2fly/geoip) | [v2fly/domain-list-community](https://github.com/v2fly/domain-list-community) |
 | `dbip` | [DB-IP Country Lite](https://db-ip.com/db/download/ip-to-country-lite) | — |
 
-A URL must be `https://`: a `geoip.dat` or, for geoip, a MaxMind-format
-`.mmdb`, maybe gzipped; a `geosite.dat` for geosite. In a `.mmdb`, a network
-belongs to the country it's located in, else the one it's registered in.
-Where the URL's server has `<URL>.sha256sum`, as GitHub releases of rule data
-usually do, the download must match it.
-
-princo builds each engine's rule sets from the data, keeping only the codes
-used: `<tag>.srs` for sing-box nodes, `geoip.dat` and `geosite.dat` for xray
-nodes. Client profiles download theirs from the subscription site, which
-serves the files of the node hosting it; without a `subscription`, they get
-SagerNet's, which may tell countries apart differently. `princo deploy`
-downloads the latest data; on NixOS presets come from nixpkgs or princo's
-pins, and a URL needs `services.princo.ruleData` (see the
-[deployment guide](deployment.md#nixos)).
+Custom URLs require HTTPS. Use `geosite.dat` and either `geoip.dat` or a
+MaxMind `.mmdb` (optionally gzipped). Downloads must match a published
+`.sha256sum` if present. princo builds only the codes in use: `.srs` for
+sing-box and `.dat` for Xray. See [client downloads](#where-profiles-get-rule-sets)
+and [NixOS data sources](deployment.md#nixos).
 
 ## DNS
 
@@ -571,7 +510,7 @@ dns:
 | `optimistic` | answer from an expired cache while refreshing |
 | `rules` | `{ match: [...], server: <name> }`; domain conditions only |
 
-A node queries its servers directly, not through its `egress`: a stalled
+A node queries its servers directly, not through its default exit: a stalled
 WARP or upstream must not break the lookups the node itself needs, such as
 the REALITY handshake target.
 
@@ -590,18 +529,13 @@ the REALITY handshake target.
 | `xhttp` | no | yes |
 | several at once | no | `tcp` with `xhttp` |
 
-An engine connects to other nodes by the transports it serves. Client
-profiles are sing-box's, whatever the nodes run.
+Profiles always use sing-box. On Xray, DNS has no per-server `resolver`
+or `tls://`, `network:icmp` is unsupported and `sniff` applies to the whole
+inbound regardless of rule order.
 
-On xray nodes:
-
-- DNS servers can't be `tls://`; their host names are resolved by the
-  system, as xray has no `resolver` per server.
-- `network:icmp` can't be matched.
-- `action: sniff` turns on sniffing for the whole inbound, so every rule
-  sees the sniffed domain, wherever the `sniff` rule stands.
-
-Users' apps get the same subscription whatever engine the nodes run.
+**Reality interoperability:** sing-box 1.14.3 as dialer lacks a key share
+required by Xray 26.9.9 and 26.10.21 listeners. For these combinations
+use a sing-box listener. FRP cannot fix a failed Reality login.
 
 ## `subscription`
 
@@ -611,12 +545,10 @@ Users' apps get the same subscription whatever engine the nodes run.
 | `domains` | its domains; each needs a DNS record pointing at that node or a host forwarding to it, and a [certificate](#certificates). An entry is a name or `{ name, fetch }`; see [How apps reach the site](#how-apps-reach-the-site) |
 | `rule_sets` | where the profiles get their rule sets, `{ url, fetch }`; see [Where profiles get rule sets](#where-profiles-get-rule-sets) |
 
-Each user gets `https://<domain>/<token>/`, where the token comes from
-their UUID: share links for most apps, the profile for sing-box apps, and
-a QR page at `/qr`. Apps that read subscription headers name the profile
-after the domain, link to the QR page and refresh it daily.
-`princo render --user <name> --links` prints them for the first domain.
-Under the token:
+`princo render --user alice --links` prints links for the first domain.
+Each domain serves the following paths under a user-specific token.
+**The URL grants access.** Rotating the user's UUID changes it.
+Without a site, print individual share links with `princo render --user alice --uris`.
 
 | Path | Serves |
 | --- | --- |
@@ -626,63 +558,14 @@ Under the token:
 | `/sing-box/<platform>` | the sing-box profile for a [platform](#platforms) |
 | `/qr` | a page with the links as QR codes |
 
-Tokens stay stable across renders; changing a user's UUID changes their
-subscription URL.
-
-Every domain serves each user the same paths, and what it serves names
-that domain alone: its links, QR pages and the rule set URLs in its
-profiles. A user who reached the site through one domain never needs
-another, so a second domain keeps the site working where the first is
-blocked, and an old domain's links keep working after a new one is added:
-
-```yaml
-subscription:
-  node: nl
-  domains:
-    - static.example.net    # the links princo prints
-    - subs.example.com      # links users already have
-```
-
-Any of the domains can point at another host that passes its connections on,
-as a node's [`passthrough`](#passthrough) does: a node in the users'
-country forwarding `static.example.net` to the subscription node's IP on
-443 makes the site reachable where that node's address is blocked, without
-its files or keys leaving the subscription node. The forwarding host can't
-answer HTTP-01 for the name, so cover it with a DNS-01
-[certificate](#certificates).
-Deploy the subscription node after changing users or their access so its
-published profiles are updated.
+All domains work independently. Redeploy the subscription node after
+changes to users or access.
 
 ### How apps reach the site
 
-An app takes its profile and the profile's refreshes from the domain the
-profile was served from, and in one way, the domain's `fetch`: through
-the proxy by default, or directly. A domain another node forwards to the site, as `ru` does below,
-is there to be reached directly, and the nodes behind the proxy may refuse
-its address, as one in a country they keep traffic out of; its apps reach
-it directly:
-
-```yaml
-nodes:
-  ru:
-    passthrough:
-      static.example.net: 203.0.113.10:443   # nl's IP
-subscription:
-  node: nl
-  domains: [static.example.net, subs.example.com]
-```
-
-princo can't resolve names, so it trusts a passthrough of a subscription
-domain to reach the subscription node, except one that can't: to a
-loopback address, which is the forwarding node itself, or to an IP other
-than the subscription node's `address`, when that is an IP. Those are
-errors. `princo plan --node <subscription node>` shows the choice for each
-domain as `fetch`, and the node it found as `relay`.
-
-Set `fetch` to decide yourself: `direct` for a domain a host outside the
-fleet forwards, `proxy` to keep the proxy, or either for a passthrough
-princo rejects that reaches the site all the same, through NAT or another
-hop:
+By default, profiles refresh through the proxy. A domain forwarded by
+another fleet node via [passthrough](#passthrough) defaults to `direct`.
+Use DNS-01 for forwarded names: TCP forwarding alone cannot answer HTTP-01.
 
 ```yaml
 subscription:
@@ -692,104 +575,58 @@ subscription:
     - subs.example.com
 ```
 
-A profile from a `direct` domain routes the domain to `direct` ahead of
-the user's rules and looks its name up with a server that needs no proxy,
-neither to be reached nor to have its own name looked up: the one a DNS
-rule gives the name by `domain`, `domain_suffix` or `domain_keyword`, else
-`final`, `default_resolver` or the first such server. A rule by `geosite`
-doesn't choose it. With every server behind the proxy, the lookup still
-waits on it. So a node blocked where the user is doesn't keep the app from
-the profile that replaces it.
+Set `fetch: direct` or `fetch: proxy` explicitly for outside relays, NAT or
+other routes that automatic detection cannot verify. `plan` shows `fetch`
+and the detected `relay`.
 
-Direct has no fallback: a domain blocked where a user is keeps their app
-from the profile. It also shows the domain's name on the user's network on
-every refresh, and asks the direct resolver for it, in plain text when
-that is `udp`.
+`direct` takes precedence over client rules, exposes the domain on the
+local network and has no proxy fallback. Use a resolver that itself needs
+no proxy. The profile prefers matching domain rules (not geosite), then
+`final`, `default_resolver` or the first independent server. Without one,
+DNS still depends on the proxy.
 
 ### Where profiles get rule sets
 
-A profile names its rule sets by URL, and sing-box fetches them itself,
-past the tunnel and the profile's rules. By default the site serves them,
-at `https://<domain>/rules/<tag>.srs`, built from the same
-[`rule_data`](#rule_data) as the nodes', and each domain's profiles fetch
-them the way the domain is reached. `rule_sets` changes either:
+By default the subscription domain serves `/rules/<tag>.srs` from the
+fleet's [rule data](#rule_data). Without a subscription, clients use
+SagerNet's data, which may differ. Override with `subscription.rule_sets`:
 
 | Field | Description |
 | --- | --- |
 | `url` | an HTTPS address outside the fleet the rule sets are published under, each as `<tag>.srs`; the site then serves none |
 | `fetch` | `direct` or `proxy`; unset, `direct` from `url`, and from the site as its domain's `fetch` says |
 
-`proxy` is the profile's `final`: a user whose `final` is `direct` fetches
-directly all the same. Through the proxy, a profile starts only once a
-node answers. Fetching directly doesn't wait for one, but must get past
-whatever stands between the user and the address: a network that stalls
-longer downloads from the site's node passes a profile and not its rule
-sets. Serve those from where the users reach them, object storage or any
-static host:
-
-```yaml
-subscription:
-  node: nl
-  domains: [subs.example.com]
-  rule_sets:
-    url: https://static.example.net/princo/
-```
-
-Or keep them on the site and fetch them through the proxy, whatever the
-domain's `fetch`:
-
-```yaml
-subscription:
-  node: nl
-  domains: [{ name: static.example.net, fetch: direct }]
-  rule_sets: { fetch: proxy }
-```
-
-Fetched directly, the host's name is looked up with a server that needs
-no proxy, chosen as for a `direct` domain above. Rule sets fetched before
-stay cached, by URL: a new `url` has every app fetch them anew, and an
-app starting without one of them fails.
-
-princo doesn't publish to `url`; you do, before deploying the node that
-serves the subscription, as its profiles name the files:
+`proxy` follows `client.final`. `direct` uses the DNS selection above.
+For an external `url` such as `https://static.example.net/princo/`,
+publish the files yourself **before** deploying:
 
 ```bash
 princo rule-sets --node nl --client --out public
-rclone copy public remote:bucket/princo    # or any other upload
-princo deploy --node nl
+# Upload public/ to the configured URL.
+princo rule-sets --node nl --check
 ```
 
-`princo deploy` refuses that node while `url` lacks a rule set its
-profiles name; `princo rule-sets --node nl --check` checks the same for
-other deployments, as with NixOS. Neither compares contents. Keep the
-names and overwrite the files in place, and leave those no profile names
-any more until every app has the profile that dropped them: an app still
-on an earlier profile fetches them on a fresh start. `princo plan --node
-nl` lists the files under `subscription.rule_sets`.
+SSH deploy checks availability, not contents. Keep files for clients
+still on older profiles. Caches are keyed by URL; missing files can
+prevent startup. `plan` lists names under `subscription.rule_sets`.
 
 ### Platforms
 
-Profiles for the apps work wherever the apps run. A platform's profile
-also uses what only that platform has; `princo render --user <name>
---platform <platform>` prints it.
-
-| Platform | sing-box |
-| --- | --- |
-| `linux` | sing-box running as a service, on a router or a desktop: TCP is redirected in the kernel with nftables (`auto_redirect`), faster than the TUN stack, and on a router that takes in the LAN's traffic |
+Use `princo render --user alice --platform linux` for sing-box running
+as a Linux service. It enables nftables `auto_redirect`, including LAN
+traffic on routers. Omit the flag for apps.
 
 ## `monitor`
 
-A GUI panel watches whether it reaches its nodes. That misses what users
-notice first: an address blocked from their country, or a WARP account that
-stopped passing traffic. With `monitor`, each node checks itself on a timer
-and reports when something changes:
+Each node checks itself and reports changes, including recoveries. To
+watch for regional blocks, run checks from a node on the relevant network:
 
 ```yaml
 monitor:
   notify:
     ops: { type: telegram }   # the bot and the chat from the secrets
   reach:
-    - from: domestic          # nodes with this tag check that they reach the others
+    - from: tag:domestic          # nodes with this tag check that they reach the others
   interval: 2m
 ```
 
@@ -803,63 +640,22 @@ monitor:
 
 ### `notify`
 
-Each channel has a name and a `type`. Every channel hears of every change,
-each on its own: one that couldn't be reached gets what it missed on the
-next run, without the others hearing it twice. A channel pointed at another
-chat or URL is told the current failures anew.
+Channels retry independently on the next run. A changed chat or URL
+receives current failures. See [setup and diagnostics](deployment.md#monitoring).
 
-```yaml
-monitor:
-  notify:
-    ops: { type: telegram }
-    family: { type: telegram, chat: "@family_vpn" }
-    pager: { type: webhook }
-```
+| Channel | Settings |
+| --- | --- |
+| `type: telegram` | `token` and `chat` (ID or `@channel`) use [secret paths](#secret-values). `api` defaults to `https://api.telegram.org`; use HTTPS for overrides. |
+| `type: webhook` | `url` is a secret. POST must return 2xx. |
+| Both | Optional `via`: a [selector](#node-selectors) for nodes that can contact the channel directly. |
 
-`type: telegram` writes to a chat through a bot:
+With `via: "!tag:domestic"`, selected nodes send directly. Other nodes try
+up to three compatible Reality peers, preferring healthy routes. Reports
+use `nodes/<node>/monitor` and the engine's local SOCKS proxy on 8447.
+The peer sends directly regardless of its primary exit. A node without
+a working engine cannot report through peers; use reciprocal reach checks.
 
-| Field | Default | Description |
-| --- | --- | --- |
-| `token` | `monitor/<channel>/token` | *secret*: the bot's token, from [@BotFather](https://t.me/BotFather) |
-| `chat` | `monitor/<channel>/chat` | *secret*: the chat's ID, or `@channel`; the bot must be allowed to write there |
-| `api` | `https://api.telegram.org` | another Bot API address over HTTPS, such as your own relay, for nodes that can't reach Telegram |
-
-`type: webhook` posts JSON to a URL, for anything else: a chat's incoming
-webhook that reads `text`, or a script of yours:
-
-| Field | Default | Description |
-| --- | --- | --- |
-| `url` | `monitor/<channel>/url` | *secret*: where to post; an answer outside 2xx counts as not delivered |
-
-Either type takes `via`, for the nodes that can't reach the channel, as
-Telegram can't be reached from some countries:
-
-| Field | Default | Description |
-| --- | --- | --- |
-| `via` | — | the nodes that reach the channel: a [tag](#nodesname), `!tag` or `all`. The others send their reports through them |
-
-```yaml
-monitor:
-  notify:
-    ops: { type: telegram, via: "!domestic" }
-```
-
-A node `via` selects reports on its own. Every other node reports through
-the selected ones that serve `reality` by a [transport](#transports) its
-engine speaks, over the tunnel a
-[chain](#egress) uses but with its own UUID, the *secret*
-`nodes/<node>/monitor`; there the reports leave directly, whatever the
-node's `egress`. A run tries up to three of them, so the report that one
-is blocked leaves through another: first those it can still
-[reach](#reach), and of them those no report has failed to leave through.
-
-The reports enter the tunnel through a proxy of the node's engine on
-`127.0.0.1:8447`, behind that UUID as its password.
-
-`via` doesn't help a node whose engine is down, or one cut off from every
-node it selects. Have the others watch it: `reach: [{ from: "!domestic", to: domestic }]`.
-
-The body a webhook gets:
+Webhook JSON includes a human-readable report and one object per change:
 
 ```json
 {
@@ -876,81 +672,32 @@ The body a webhook gets:
 }
 ```
 
-`text` is the whole report as a person reads it. `check` is `engine`,
-`warp`, `certificate/<name>`, `served/<server name>` or `reach/<node>`.
-
 ### `reach`
 
-A list of rules: the nodes `from` selects check that they reach the ones
-`to` selects, themselves aside. Both take a [tag](#nodesname), `!tag` for
-the nodes without it, or `all`; `to` is `all` when omitted.
-
-```yaml
-monitor:
-  reach:
-    - from: domestic              # every other node, from inside the country
-    - { from: eu, to: "!eu" }     # and the rest of the world from Europe
-```
+Each rule takes [selectors](#node-selectors) `from` and `to` (default
+`all`). Nodes skip themselves. Example: `{ from: tag:eu, to: "!tag:eu" }`.
 
 ### Checks
 
-Every node checks:
+| Check ID | What a pass establishes |
+| --- | --- |
+| `engine` | `princo.service` is active |
+| `certificate/<name>` | Enough days remain before expiry |
+| `served/<server name>` | Naive or the subscription site presents the certificate on disk |
+| `warp` | A request through WARP succeeded (sing-box only; needs API secret) |
+| `reach/<node>` | Direct TCP 443 works, including TLS for Reality or Naive |
+| `frp/<upstream>` | The entry's FRP service is active and the local forward answers TLS using the upstream server name |
 
-- **the engine**: that `princo.service` runs;
-- **certificates**: that each one the node serves has `certificate_days`
-  left or more. ACME renews with a month left, so two weeks means renewal
-  keeps failing;
-- **served certificates**: that Naive and the subscription site present
-  the certificate on disk, asked on the node itself. One presenting another
-  missed a renewal and goes on with the old certificate. Hysteria2, on UDP,
-  isn't asked;
-- **WARP**, with `egress: warp` on sing-box: that a request through it gets an
-  answer. The check goes through the engine's API, so the node needs the
-  secret `nodes/<node>/api`, which `princo secret gen` makes.
-
-Nodes that a [`reach`](#reach) rule selects also check **reachability**:
-they connect to TCP 443 of the rule's nodes and, where one serves Reality or
-Naive, complete a TLS handshake under that name, as a client's first packets
-would. Have a node inside the country your users connect from check the
-others: this is the check that notices a node blocked there. The message says which step failed, the
-connection or the handshake.
-
-A check changes state once `confirm` runs in a row find it so, and each
-channel hears of each change once, including the recovery:
-
-```text
-princo node ru
-🔴 Can't reach node us: connecting to 203.0.113.7:443: timed out
-
-princo node ru
-🟢 Node us is reachable again, after 2h13m
-```
-
-A report a channel didn't take is sent again on the next run. To see what a
-node finds now, run `princo host monitor --dry-run` on it; see
-[Monitoring](deployment.md#monitoring).
-
-What it doesn't see:
-
-- One node sees one network. Blocks differ by operator and region, so a
-  node in a data center may reach what a mobile operator's users can't.
-- Hysteria2 is not probed: UDP 443 answers nothing to a stranger. A node
-  serving only Hysteria2 is left out of the reachability checks.
-- A blocked protocol, where the address and the name still answer.
-- xray nodes' WARP: xray has no API to test it through.
-- A node that is down doesn't report itself. A `from` node reports the
-  others; tag two, and they report each other.
+Direct and FRP checks are independent. Neither verifies the peer's
+identity, a VLESS login or end-to-end traffic. Hysteria2-only nodes
+cannot be probed this way. An offline node cannot report itself.
 
 ## `certificates`
 
-Hysteria2's `address`, Naive's `domain` and the subscription domains need
-certificates. By default each node gets one per domain from Let's Encrypt
-over HTTP-01, which needs TCP 80 open. Every certificate is published in
-[Certificate Transparency](https://certificate.transparency.dev/) logs,
-such as crt.sh, so each such domain is public the day it is issued.
-`certificates` covers domains otherwise: a wildcard over DNS-01 keeps the
-names under it out of the logs, and a certificate issued elsewhere, such as
-a bought one or Cloudflare's Origin CA, comes from secrets.
+Hysteria2, Naive and subscription domains default to individual Let's
+Encrypt certificates via HTTP-01 (TCP 80). Exact entries override wildcards.
+Use DNS-01 for wildcards to avoid publishing individual names in
+[Certificate Transparency](https://certificate.transparency.dev/) logs.
 
 ```yaml
 certificates:
@@ -974,21 +721,11 @@ certificates:
 | `file.fullchain` | *secret*, `certificates/<name>/fullchain`: the certificate in PEM, followed by its chain |
 | `file.key` | *secret*, `certificates/<name>/key`: its private key in PEM |
 
-A domain takes the entry that lists it, else one whose wildcard covers it,
-else a certificate of its own over HTTP-01. One domain can be in one entry
-only. Names of entries are like node names; a node keeps a certificate in
-`/var/lib/princo/certs/<name>`.
-
-The engine and the subscription site can serve the same certificate: a
-subscription domain under the wildcard that covers Naive's takes it too.
-The node keeps it once, and both load it anew when it is renewed.
-
-For Cloudflare, give lego an API token with Zone / DNS / Edit permission
-on the zone alone. princo checks a `file` certificate against its key and
-its domains when it renders, but not its expiry: renew it yourself before
-it lapses. Cloudflare's Origin CA certificates are trusted by Cloudflare
-alone, so they suit a proxied domain, such as the subscription site behind
-Cloudflare, and not the domains clients connect to directly.
+A domain can appear in only one explicit entry. Services sharing a
+certificate reload it on renewal. Scope Cloudflare tokens to DNS edit
+for the required zone. File certificates are checked against keys and
+domains, not expiry; renew them yourself. Cloudflare Origin CA works
+only behind Cloudflare, not for direct clients.
 
 ## `secrets`
 
@@ -1015,13 +752,9 @@ Without a key, the key is what `*` matched (`nodes/fr/reality` →
 
 ### Writing secrets
 
-The default identity is `~/.config/princo/key.txt`; override it with `--key`.
-Commands that write secrets follow the mappings: they update mapped sops
-files with `sops set` (sops 3.11 or newer) and age files encrypted to the
-recipients in `.princo/recipients`, falling back to `recipients`, next to
-`princo.yaml`. When the recipients don't include the identity, they refuse
-to write, since the identity couldn't read the file back. Unmapped paths go
-to `secrets.age`, which is created when needed.
+Age uses `~/.config/princo/key.txt` (override with `--key`) and
+`.princo/recipients` or `recipients`. Your identity must be a recipient.
+Writing sops stores requires `sops set` (3.11+).
 
 | Command | Effect |
 | --- | --- |
@@ -1033,87 +766,40 @@ to `secrets.age`, which is created when needed.
 | `princo user rotate <name>` | replace the user's UUID; their subscription link changes with it |
 | `princo user remove <name>` | remove the user from `princo.yaml` and delete their UUID |
 
-`princo init` starts a fleet with these: see the
-[quick start](../README.md#1-create-your-fleet). princo edits `princo.yaml`
-in place, keeping comments and layout, and refuses an edit that would change
-more than intended. `user add` and `user remove` need `users:` written as an
-indented block.
+`user add` and `user remove` require a block mapping for `users`.
+Commands preserve comments and refuse unsafe edits.
 
 ### Host-side secret files
 
-Pass `--secrets-dir DIR` to read already decrypted files instead of the
-encrypted stores. Logical paths retain their structure: `users/alice` reads
-`DIR/users/alice`. `princo plan --node <name>` lists the names in its
-`secrets[].file` fields.
-
-Only the secrets needed for the node's runtime files must be present. A node
-serving subscriptions also needs credentials used to generate its users'
-profiles. See the [NixOS guide](deployment.md#nixos) for sops-nix and custom
-secret directories.
+`--secrets-dir DIR` reads plaintext files such as `DIR/users/alice`.
+Supply only `plan`'s `secrets[].file` paths. Subscription hosts also need
+secrets for the profiles they serve. See [NixOS](deployment.md#nixos).
 
 ## Several files
 
-Repeat `--config` to merge files in the order given. For example, keep
-protocols and routing in a public repository, and addresses, users and
-secret mappings in a private one. Later files override earlier values.
+Merge the [public](../testdata/split/public/princo.yaml) and
+[private](../testdata/split/private%20repo/princo.yaml) examples in order:
 
-```sh
-princo -c vpn/princo.yaml -c ../fleet/princo.yaml plan --node fr
-```
-
-```yaml
-# vpn/princo.yaml, public
-princo: v1
-defaults:
-  reality: { server_name: www.samsung.com }
-nodes:
-  fr: { reality: {}, hysteria2: {} }
-```
-
-```yaml
-# ../fleet/princo.yaml, private
-princo: v1
-nodes:
-  fr:
-    address: fr.example.com
-    reality: { short_id: 1a3287df, public_key: rTfvDnYUF2iyaHAreWAuNEJ2MipD-PGBiDysUvNJHjM }
-users:
-  alice: {}
-secrets:
-  users/*: sops:secrets/shared.yaml#vless_uuid_*
-  nodes/fr/*: sops:secrets/fr.yaml
+```bash
+princo -c testdata/split/public/princo.yaml -c "testdata/split/private repo/princo.yaml" plan --node fr
 ```
 
 ### Merge rules
 
-- Mappings merge key by key at every depth.
-- Lists and scalar values replace the earlier value. For example, a later
-  `rules` list replaces the entire earlier list; rules are not appended.
-- Null values, including an empty `users:`, leave earlier values unchanged.
-  To remove a key, remove it from every file that defines it.
-- Existing keys keep their order; new keys are appended in the order they
-  appear. This preserves the order of nodes, users and client groups.
-- YAML anchors, aliases and `<<` merge keys are resolved within each file
-  before the files are merged. An alias keeps its original value even if
-  a later file overrides the field containing its anchor.
-
 Each file must declare `princo: v1` and use known fields. Fleet validation
-runs on the merged result, so individual files may describe only part of
-the fleet.
+runs after merging.
+
+- Mappings merge recursively. Existing keys keep their order; new keys append.
+- Lists and scalars replace earlier values. Null leaves them unchanged.
+  To delete a key, remove it from every file.
+- Anchors, aliases and `<<` resolve inside each file before merging.
 
 ### Secret locations
 
-Each `secrets:` mapping resolves file paths relative to the config file
-that defines it. If a later file replaces the same pattern, its directory
-is used instead. A null value preserves the earlier mapping and directory.
-More specific patterns still win, regardless of which file defines them.
-
-The default `secrets.age` and the recipients file (`.princo/recipients`,
-falling back to `recipients`) are next to the last config file.
-
-`princo plan` reports each secret's location in `source.file`, relative to
-the config file identified by `source.config`. This index starts at 0 and
-follows the order of the `--config` flags.
+Mappings are relative to the file defining them. Replacing a pattern
+changes its base directory; null preserves it. `plan` identifies the file
+by its zero-based `source.config` index. Default age storage and recipients
+are relative to the last file.
 
 ### Editing commands
 

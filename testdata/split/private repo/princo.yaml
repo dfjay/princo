@@ -4,7 +4,8 @@ princo: v1
 nodes:
   fr:
     address: fr.example.com
-    reality: { public_key: rTfvDnYUF2iyaHAreWAuNEJ2MipD-PGBiDysUvNJHjM }
+    protocols:
+      reality: { public_key: rTfvDnYUF2iyaHAreWAuNEJ2MipD-PGBiDysUvNJHjM }
 
 secrets:
   nodes/fr/*: sops:secrets/fr.yaml

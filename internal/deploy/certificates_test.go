@@ -29,8 +29,9 @@ nodes:
   a:
     address: a.example.com
     acme_email: ops@example.com
-    hysteria2: { masquerade: https://www.example.org }
-    naive: { domain: shop.example.com }
+    protocols:
+      hysteria2: { masquerade: https://www.example.org }
+      naive: { domain: shop.example.com }
 users:
   u: {}
 subscription: { node: a, domains: [subs.example.com] }
@@ -83,7 +84,7 @@ func bundleFile(t *testing.T, b *bundle.Bundle, p string) bundle.File {
 
 func TestBuild_Certificates(t *testing.T) {
 	p, files := certPlan(t)
-	b, err := Build(p, files, nil, Earlier{})
+	b, err := Build(p, files, nil, "/usr/bin/princo", Earlier{})
 	require.NoError(t, err)
 
 	site := path.Join(engine.CertDir, "site")
@@ -131,7 +132,7 @@ func TestBootstrap_Certificates(t *testing.T) {
 
 func TestDeploy_DNSCertificate(t *testing.T) {
 	p, files := certPlan(t)
-	r := &fakeRemote{t: t, probe: "arch amd64\nengine\nlego\nprinco 0.2.0\nmonitor\nmissing wild\n"}
+	r := &fakeRemote{t: t, probe: "arch amd64\nengine\nlego\nprinco 0.2.0\nformat 2\nbinary /opt/bin/princo\nmissing wild\n"}
 	d, _ := newDeployer(r, "0.2.0")
 	require.NoError(t, d.Deploy(t.Context(), p, files, nil))
 	require.Equal(t, []string{"probe", "provision", "apply", "issue wild", "apply", "prune"}, r.steps)
@@ -167,7 +168,8 @@ func TestBuild_DNSCertificateAlone(t *testing.T) {
 nodes:
   a:
     address: a.example.com
-    hysteria2: { masquerade: https://www.example.org }
+    protocols:
+      hysteria2: { masquerade: https://www.example.org }
 users:
   u: {}
 certificates:
@@ -182,7 +184,7 @@ certificates:
 	require.NoError(t, err)
 	p, err := host.NewPlan(f, "a", func(string) (string, int) { return "sops:s.yaml#x", 0 })
 	require.NoError(t, err)
-	b, err := Build(p, files, nil, Earlier{})
+	b, err := Build(p, files, nil, "/usr/bin/princo", Earlier{})
 	require.NoError(t, err)
 	require.Contains(t, string(bundleFile(t, b, CertbotHook).Data), "'wild') units='princo.service'", "lego's deploy hook")
 	require.Equal(t, []string{"princo.service", "princo-lego.timer"}, unitNames(b), "no nginx")
@@ -233,12 +235,13 @@ func TestLegoScript_RestoresMissingCopy(t *testing.T) {
 
 func TestDeploy_ProbesAgainWithOpenSSL(t *testing.T) {
 	p, files := certPlan(t)
-	r := &fakeRemote{t: t, probe: "arch amd64\nengine\nlego\nprinco 0.2.0\nmonitor\n"}
+	r := &fakeRemote{t: t, probe: "arch amd64\nengine\nlego\nprinco 0.2.0\nformat 2\nbinary /opt/bin/princo\n",
+		reprobe: "arch amd64\nengine\nlego\nopenssl\nbinary /another/princo\nformat 1\n"}
 	d, _ := newDeployer(r, "0.2.0")
 	require.NoError(t, d.Deploy(t.Context(), p, files, nil))
 	require.Equal(t, []string{"probe", "provision", "probe", "apply", "prune"}, r.steps, "provision brought openssl")
 
-	r = &fakeRemote{t: t, probe: "arch amd64\nengine\nlego\nprinco 0.2.0\nmonitor\nopenssl\nsans wild DNS:example.com,DNS:*.example.com\n"}
+	r = &fakeRemote{t: t, probe: "arch amd64\nengine\nlego\nprinco 0.2.0\nformat 2\nbinary /opt/bin/princo\nopenssl\nsans wild DNS:example.com,DNS:*.example.com\n"}
 	d, _ = newDeployer(r, "0.2.0")
 	require.NoError(t, d.Deploy(t.Context(), p, files, nil))
 	require.Equal(t, []string{"probe", "provision", "apply", "prune"}, r.steps)
@@ -253,8 +256,9 @@ func sharedPlan(t *testing.T) (*host.Plan, map[string][]byte) {
 nodes:
   a:
     address: a.example.com
-    hysteria2: { masquerade: https://www.example.org }
-    naive: { domain: shop.example.com }
+    protocols:
+      hysteria2: { masquerade: https://www.example.org }
+      naive: { domain: shop.example.com }
 users:
   u: {}
 subscription: { node: a, domains: [subs.example.com, a.example.com, subs.example.org] }
@@ -279,7 +283,7 @@ certificates:
 
 func TestBuild_SharedCertificates(t *testing.T) {
 	p, files := sharedPlan(t)
-	b, err := Build(p, files, nil, Earlier{})
+	b, err := Build(p, files, nil, "/usr/bin/princo", Earlier{})
 	require.NoError(t, err)
 
 	both := path.Join(engine.CertDir, "both")

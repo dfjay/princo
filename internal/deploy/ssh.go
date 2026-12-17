@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -23,14 +24,27 @@ type SSH struct {
 	controlDir string
 }
 
+const (
+	sshDirPrefix = "princo-ssh-"
+	sshSocket    = "/ctl"
+)
+
+func sshControlBase() string {
+	const tail = len("/"+sshDirPrefix+"0123456789"+sshSocket) + 17
+	base := os.TempDir()
+	if len(base)+tail >= len(syscall.RawSockaddrUnix{}.Path) {
+		return "/tmp"
+	}
+	return base
+}
+
 func (s *SSH) Open(ctx context.Context) error {
 	if s.Target == "" || strings.HasPrefix(s.Target, "-") {
 		return fmt.Errorf("bad ssh target %q", s.Target)
 	}
-	// macOS's $TMPDIR is too long for a socket path.
-	dir, err := os.MkdirTemp("/tmp", "princo-ssh-")
+	dir, err := os.MkdirTemp(sshControlBase(), sshDirPrefix)
 	if err != nil {
-		return err
+		return fmt.Errorf("create SSH control directory: %w", err)
 	}
 	s.controlDir = dir
 	// No pipes of ours in the backgrounded master, or commands wait on it;
@@ -127,5 +141,7 @@ func (a pipeAddr) Network() string { return "ssh" }
 func (a pipeAddr) String() string  { return string(a) }
 
 func (s *SSH) args(args ...string) []string {
-	return append([]string{"-o", "ControlPath=" + s.controlDir + "/%C"}, args...)
+	// OpenSSH expands percent tokens in -S, even in a literal TMPDIR.
+	socket := strings.ReplaceAll(s.controlDir+sshSocket, "%", "%%")
+	return append([]string{"-S", socket}, args...)
 }

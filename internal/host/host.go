@@ -26,7 +26,7 @@ import (
 
 // SiteAddr is where the host's web server serves HTTPS sites, the
 // subscription site among them, behind the multiplexer.
-const SiteAddr = "127.0.0.1:8443"
+var SiteAddr = net.JoinHostPort("127.0.0.1", strconv.Itoa(fleet.SitePort))
 
 // Paths of the rendered files, relative to the output directory.
 const (
@@ -69,6 +69,11 @@ func Files(f *fleet.Fleet, node string) (map[string][]byte, error) {
 		return nil, err
 	}
 	files := map[string][]byte{ConfigFile(n.Engine): append(cfg, '\n')}
+	for s, t := range frpServices(n) {
+		if err := s.render(files, n, t); err != nil {
+			return nil, fmt.Errorf("%s: %w", s.Config, err)
+		}
+	}
 	certs := certificates(f, n, cfg)
 	for _, c := range certs {
 		addCertFiles(files, f.CertificateNamed(c.Name))
@@ -147,6 +152,12 @@ func monitorConfig(f *fleet.Fleet, n *fleet.Node, certs []Certificate) *monitor.
 			Password: n.MonitorUUID,
 		}
 	}
+	for _, t := range n.Tunnels {
+		c.Reach = append(c.Reach, monitor.Target{
+			Node: t.Upstream.Name, Address: "127.0.0.1", Port: t.LocalPort,
+			ServerName: t.Upstream.Reality.ServerName, TunnelUnit: frpService(n, t).Unit(),
+		})
+	}
 	for _, m := range f.Reaches(n) {
 		t := monitor.Target{Node: m.Name, Address: m.Address, Port: 443}
 		switch {
@@ -172,9 +183,10 @@ type Plan struct {
 	// EngineMinVersion is the oldest engine release the config works on.
 	EngineMinVersion string `json:"engine_min_version"`
 	// Config is the server config's path among the rendered files.
-	Config   string `json:"config"`
-	TCPPorts []int  `json:"tcp_ports"`
-	UDPPorts []int  `json:"udp_ports"`
+	Config string `json:"config"`
+	// Public firewall rules. Tunnel control ports need operator-managed source ACLs.
+	TCPPorts []int `json:"tcp_ports"`
+	UDPPorts []int `json:"udp_ports"`
 	// Mux is the SNI multiplexer on TCP 443; nil when the engine has 443 alone.
 	Mux *Mux `json:"mux,omitzero"`
 	// Certificates are the ones the node needs, in
@@ -187,7 +199,8 @@ type Plan struct {
 	// RuleData is what the rule sets are built from.
 	RuleData fleet.RuleData `json:"rule_data"`
 	// Subscription is the site the node serves; nil on other nodes.
-	Subscription *Site `json:"subscription,omitzero"`
+	Subscription *Site        `json:"subscription,omitzero"`
+	FRP          []FRPService `json:"frp,omitempty"`
 	// Monitor is the checks the node runs on a timer; nil without monitor:.
 	Monitor *Monitor `json:"monitor,omitzero"`
 	// Secrets are the ones rendering this node's files reads.
@@ -340,6 +353,9 @@ func NewPlan(f *fleet.Fleet, node string, locate func(path string) (string, int)
 	if n.Reality != nil || n.Mux() {
 		p.TCPPorts = append(p.TCPPorts, 443)
 	}
+	for s := range frpServices(n) {
+		p.FRP = append(p.FRP, s)
+	}
 	if n.Hysteria2 != nil {
 		p.UDPPorts = append(p.UDPPorts, 443)
 	}
@@ -486,8 +502,8 @@ func newMux(f *fleet.Fleet, n *fleet.Node) *Mux {
 		enginePorts = append(enginePorts, engine.MuxNaivePort)
 	}
 	if n.Reality != nil {
-		m.Default = &Route{EnginePort: engine.MuxRealityPort}
-		enginePorts = append(enginePorts, engine.MuxRealityPort)
+		m.Default = &Route{EnginePort: n.RealityPort()}
+		enginePorts = append(enginePorts, n.RealityPort())
 	}
 	if len(enginePorts) > 0 {
 		slices.Sort(enginePorts)

@@ -27,7 +27,7 @@
   # Repository tooling, not part of princo.
   excludedPackages = [ "internal/tools" ];
 
-  vendorHash = "sha256-PdDe0mwa7UFHgW54AI0S0O2JFHOXojmEaC+mLQ+egrg=";
+  vendorHash = "sha256-N+2L7G/9EHcGjf0HJJJY2G+cztlqmUpujBzFPUnmims=";
 
   ldflags = [
     "-s"

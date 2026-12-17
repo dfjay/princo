@@ -13,12 +13,12 @@ func TestParse_KeepsOrderAndSecrets(t *testing.T) {
 	cfg, err := Parse([]byte(`
 princo: v1
 nodes:
-  zz: { address: z.example.com, reality: { private_key: !secret keys/zz } }
+  zz: { address: z.example.com, protocols: { reality: { private_key: !secret keys/zz } } }
   aa: { address: a.example.com }
 client:
   groups:
-    second: { nodes: b }
-    first: { nodes: a }
+    second: { nodes: tag:b }
+    first: { nodes: tag:a }
 `))
 	require.NoError(t, err)
 	require.Equal(t, []string{"zz", "aa"}, cfg.Nodes.Keys())
@@ -96,7 +96,7 @@ func TestParse_SecretTakesPaths(t *testing.T) {
 func TestParse_AliasesAndMergeKeys(t *testing.T) {
 	cfg, err := Parse([]byte(`princo: v1
 nodes:
-  us: &node { address: us.example.com, egress: warp }
+  us: &node { address: us.example.com, exits: { default: warp } }
   de: *node
 users:
   <<: { alice: {} }
@@ -107,7 +107,8 @@ secrets:
 	require.NoError(t, err)
 	require.Equal(t, []string{"us", "de"}, cfg.Nodes.Keys())
 	de, _ := cfg.Nodes.Get("de")
-	require.Equal(t, "warp", de.Egress)
+	x, _ := de.Exits.Get("default")
+	require.Equal(t, "warp", x.Via)
 	require.Equal(t, []string{"alice", "bob"}, cfg.Users.Keys(), "merged keys take the place of <<")
 	require.Equal(t, []string{"users/*"}, cfg.Secrets.Keys())
 
@@ -138,8 +139,8 @@ users:
       ipv6: false
 client:
   groups:
-    select: { nodes: "!domestic", default: first }
-    ru-select: { nodes: domestic }
+    select: { nodes: "!tag:domestic", default: first }
+    ru-select: { nodes: tag:domestic }
   rules:
     - { match: [port:25], action: reject }
   final: select
@@ -154,7 +155,7 @@ client:
 	require.NoError(t, err)
 	require.Equal(t, []string{"select", "ru-select"}, router.Groups.Keys())
 	sel, _ := router.Groups.Get("select")
-	require.Equal(t, Group{Nodes: "!domestic", Default: "auto", Auto: true}, sel)
+	require.Equal(t, Group{Nodes: NodeSelector{Expr: "!tag:domestic"}, Default: "auto", Auto: true}, sel)
 	require.Equal(t, []Rule{{Action: "sniff"}}, router.Rules, "lists are replaced")
 	require.Equal(t, "select", router.Final)
 	require.Nil(t, alice.IPv6, "left to the profile")
@@ -177,22 +178,22 @@ func TestUserClient_Strict(t *testing.T) {
 // tcp has no fields, so tcp: is easily written for tcp: {}; it would
 // otherwise decode as a transport left out.
 func TestParse_Transports(t *testing.T) {
-	cfg, err := Parse([]byte("princo: v1\nnodes:\n  a:\n    reality:\n      transports: { tcp: {}, grpc: { service_name: s } }\n"))
+	cfg, err := Parse([]byte("princo: v1\nnodes:\n  a:\n    protocols:\n      reality:\n        transports: { tcp: {}, grpc: { service_name: s } }\n"))
 	require.NoError(t, err)
 	a, _ := cfg.Nodes.Get("a")
 	require.NotNil(t, a.Reality.Transports.TCP)
 	require.Equal(t, "s", a.Reality.Transports.GRPC.ServiceName)
 	require.Nil(t, a.Reality.Transports.XHTTP)
 
-	_, err = Parse([]byte("princo: v1\nnodes:\n  a:\n    reality:\n      transports:\n        tcp:\n        xhttp: { path: /p }\n"))
+	_, err = Parse([]byte("princo: v1\nnodes:\n  a:\n    protocols:\n      reality:\n        transports:\n          tcp:\n          xhttp: { path: /p }\n"))
 	require.ErrorContains(t, err, "reality.transports.tcp: write tcp: {} to enable it")
 	// As a block whose only line was commented out.
-	_, err = Parse([]byte("princo: v1\nnodes:\n  a:\n    reality:\n      short_id: \"1\"\n      transports:\n"))
+	_, err = Parse([]byte("princo: v1\nnodes:\n  a:\n    protocols:\n      reality:\n        short_id: \"1\"\n        transports:\n"))
 	require.ErrorContains(t, err, "reality.transports: has no transports; list them, or leave it out for tcp")
-	_, err = Parse([]byte("princo: v1\ndefaults:\n  reality:\n    transports: { grpc: }\n"))
+	_, err = Parse([]byte("princo: v1\ndefaults:\n  protocols:\n    reality:\n      transports: { grpc: }\n"))
 	require.ErrorContains(t, err, "reality.transports.grpc: write grpc: {} to enable it")
-	_, err = Parse([]byte("princo: v1\nnodes:\n  a:\n    reality:\n      transports: { grpc: { name: s } }\n"))
+	_, err = Parse([]byte("princo: v1\nnodes:\n  a:\n    protocols:\n      reality:\n        transports: { grpc: { name: s } }\n"))
 	require.ErrorContains(t, err, "field name not found")
-	_, err = Parse([]byte("princo: v1\nnodes:\n  a:\n    reality:\n      transports: { quic: {} }\n"))
+	_, err = Parse([]byte("princo: v1\nnodes:\n  a:\n    protocols:\n      reality:\n        transports: { quic: {} }\n"))
 	require.ErrorContains(t, err, "field quic not found")
 }

@@ -21,7 +21,7 @@ func newSecretGenCommand(global *globalFlags) *cobra.Command {
 		Long: `Generate secrets princo.yaml uses and store them where its secrets: block
 maps them: user and chain UUIDs, Reality key pairs and the Hysteria2
 obfuscation password. A Reality key's public half goes into the node's
-reality.public_key in princo.yaml.
+protocols.reality.public_key in princo.yaml.
 
 Without paths, generates every one that is missing. WARP credentials come
 from a WARP account, and the monitor's channels have their own; store
@@ -250,7 +250,7 @@ func (g *generator) publicKeyEdit(path, public string) (commit func() error, err
 		return nil, fmt.Errorf("%w; its public key is %s", err, public)
 	}
 	for _, field := range fields {
-		var v string // fields are nodes.<name>.reality.public_key
+		var v string // fields are nodes.<name>.protocols.reality.public_key
 		if n, ok := cfg.Nodes.Get(strings.Split(field, ".")[1]); ok && n.Reality != nil {
 			v = n.Reality.PublicKey
 		}

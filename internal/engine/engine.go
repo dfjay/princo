@@ -16,9 +16,8 @@ const (
 	// one <tag>.srs each for sing-box, geosite.dat and geoip.dat for xray.
 	RuleSetDir = "/var/lib/princo/rules"
 	// CertDir holds <certificate name>/{fullchain,key}.pem.
-	CertDir        = "/var/lib/princo/certs"
-	MuxRealityPort = fleet.MuxRealityPort
-	MuxNaivePort   = fleet.MuxNaivePort
+	CertDir      = "/var/lib/princo/certs"
+	MuxNaivePort = fleet.MuxNaivePort
 	// LoopbackInterface binds the engine's listeners behind the
 	// multiplexer, on :: for both 127.0.0.1 and ::1.
 	LoopbackInterface = "lo"
@@ -30,6 +29,125 @@ const (
 // monitor names to the engine's API.
 const WarpTag = "warp"
 
+// EgressTag names the server outbound a route selects, independent of
+// which (possibly several) accounts and exits use it.
+func EgressTag(n *fleet.Node, e fleet.Egress) string {
+	switch e.Kind {
+	case fleet.EgressWarp:
+		return WarpTag
+	case fleet.EgressNode:
+		t, _ := e.Node.Dial(n.Engine)
+		return e.Chain.ID(e.Node, t.Protocol())
+	case fleet.EgressProxy:
+		return "proxy:" + e.Proxy.Name
+	default:
+		return "direct"
+	}
+}
+
+// ServerRule scopes a node rule to login names. No names means everyone.
+// For ActionVia, Via is the outbound tag, not a client group.
+type ServerRule struct {
+	fleet.Rule
+	Users []string
+}
+
+// ServerRules applies the same precedence on both engines. Reject and sniff
+// apply to everyone. Direct exceptions belong only to the default path;
+// they must not divert traffic from an explicitly selected exit.
+func ServerRules(n *fleet.Node, accounts map[string][]string) []ServerRule {
+	defaults := accounts[""]
+	var rules []ServerRule
+	for _, r := range n.Rules {
+		rule := ServerRule{Rule: r}
+		if r.Action == fleet.ActionDirect && len(n.Exits) > 0 {
+			if len(defaults) == 0 {
+				continue
+			}
+			rule.Users = defaults
+		}
+		rules = append(rules, rule)
+	}
+	guard := func(e fleet.Egress, users []string) {
+		if e.Proxy == nil {
+			return
+		}
+		reject := func(kind fleet.MatchKind, value string) {
+			rules = append(rules, ServerRule{Users: users, Action: fleet.ActionReject, Match: []fleet.Matcher{{Kind: kind, Value: value}}})
+		}
+		// sing-box already rejects private addresses before node rules.
+		// Xray's freedom protects them, but its proxy outbounds don't.
+		switch n.Engine {
+		case fleet.SingBox:
+			reject(fleet.MatchNetwork, "icmp")
+		case fleet.Xray:
+			reject(fleet.MatchIP, "private")
+		}
+		if !e.Proxy.UDP {
+			reject(fleet.MatchNetwork, "udp")
+		}
+	}
+	for _, x := range n.Exits {
+		users := accounts[x.Name]
+		if len(users) == 0 {
+			continue // never emit an unconditional exit rule
+		}
+		guard(x.Egress, users)
+		rules = append(rules, ServerRule{Users: users, Action: fleet.ActionVia, Via: EgressTag(n, x.Egress)})
+	}
+	// Only the primary route remains after the named exits.
+	guard(n.Egress, nil)
+	return rules
+}
+
+// RelayListener is a private outbound to the receiving node's own
+// Reality listener. Node names cannot contain colons.
+const RelayListener = "relay:in:listener"
+
+type RelayRule struct {
+	Users    []string
+	Port     int
+	Outbound string
+	Reject   bool
+}
+
+type RelayHop struct {
+	Upstream  *fleet.Node
+	UUID, Tag string
+}
+
+type Relays struct {
+	Rules    []RelayRule
+	Hops     []RelayHop
+	Listener bool
+}
+
+// RelayRoutes runs before ordinary destination rules on both engines.
+// Only the marker TCP socket is allowed for each link account; deny
+// everything else before another route could pick up its traffic.
+func RelayRoutes(n *fleet.Node) Relays {
+	var p Relays
+	for _, t := range n.IncomingTunnels {
+		if len(t.RelayUsers) == 0 {
+			continue
+		}
+		users := []string{t.RelayAccount().Name}
+		p.Listener = true
+		p.Rules = append(p.Rules,
+			RelayRule{Users: users, Port: t.LocalPort, Outbound: RelayListener},
+			RelayRule{Users: users, Reject: true})
+	}
+	for _, t := range n.Tunnels {
+		if len(t.RelayUsers) == 0 {
+			continue
+		}
+		tag := "relay:" + t.Upstream.Name
+		p.Rules = append(p.Rules, RelayRule{Users: t.RelayUsers, Port: t.LocalPort, Outbound: tag})
+		p.Hops = append(p.Hops, RelayHop{Upstream: t.Upstream, UUID: t.RelayAccount().UUID, Tag: tag})
+	}
+	return p
+}
+
 // MonitorInbound is the SOCKS proxy of a server config that the monitor
 // sends its reports through; its user names the node they leave by.
 const MonitorInbound = "monitor-in"
@@ -40,8 +158,8 @@ func MonitorTag(up *fleet.Node) string { return "monitor:" + up.Name }
 
 // MonitorAccounts names the nodes that send their reports through n, as
 // they log in there.
-func MonitorAccounts(f *fleet.Fleet, n *fleet.Node) []any {
-	var out []any
+func MonitorAccounts(f *fleet.Fleet, n *fleet.Node) []string {
+	var out []string
 	for _, m := range f.MonitorsInto(n) {
 		out = append(out, fleet.MonitorAccount(m))
 	}

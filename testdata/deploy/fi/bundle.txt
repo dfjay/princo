@@ -15,3 +15,4 @@ unit princo.service reload=false check=["/usr/bin/env" "XRAY_LOCATION_ASSET=/var
 unit princo-monitor.timer reload=false check=[]
   /etc/systemd/system/princo-monitor.service
   /etc/systemd/system/princo-monitor.timer
+  /var/lib/princo/files/monitor.json

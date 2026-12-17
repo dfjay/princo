@@ -2,13 +2,15 @@
 princo: v1
 
 defaults:
-  reality:
-    server_name: www.example.com
-  egress: direct
+  protocols:
+    reality:
+      server_name: www.example.com
+  exits: { default: direct }
 
 nodes:
   fr:
-    reality: { short_id: 1a3287df }
+    protocols:
+      reality: { short_id: 1a3287df }
 
 users:
   alice: {}
