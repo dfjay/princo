@@ -219,7 +219,7 @@ func TestRemoveExitUser(t *testing.T) {
 	path := filepath.Join(dir, "princo.yaml")
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	data = bytes.Replace(data, []byte("  nl:\n"), []byte("  nl:\n    exits: { test: { egress: direct, users: [alice] } }\n"), 1)
+	data = bytes.Replace(data, []byte("  nl:\n"), []byte("  nl:\n    exits: { test: { via: direct, users: [alice] } }\n"), 1)
 	require.NoError(t, os.WriteFile(path, data, 0o600))
 	before := secretGet(t, dir, "users/alice")
 	_, _, err = runIn(t, dir, "user", "remove", "alice")

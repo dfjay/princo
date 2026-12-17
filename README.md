@@ -169,7 +169,6 @@ updated server configs and subscriptions.
 | Task | Command |
 | --- | --- |
 | Inspect host requirements without decrypting secrets | `princo plan --node nl` |
-| Preview an [updated v1 config](docs/config.md#upgrading-an-existing-v1-file) without editing it | `princo migrate` |
 | Print a server config | `princo render --node nl` |
 | Write all runtime files, including the subscription site | `princo render --node nl --out ./out` |
 | Print a sing-box client profile | `princo render --user alice` |

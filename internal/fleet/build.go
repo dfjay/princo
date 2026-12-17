@@ -1099,13 +1099,18 @@ func (b *builder) parseSelector(s config.NodeSelector) (Selector, error) {
 		if len(s.Names) == 0 {
 			return Selector{}, errors.New("empty list of nodes")
 		}
-		for i, name := range s.Names {
-			if _, ok := b.f.Node(name); !ok {
-				return Selector{}, fmt.Errorf("unknown node %q", name)
+		var errs []error
+		seen := make(map[string]bool, len(s.Names))
+		for _, name := range s.Names {
+			if seen[name] {
+				errs = append(errs, fmt.Errorf("duplicate node %q", name))
+			} else if _, ok := b.f.Node(name); !ok {
+				errs = append(errs, fmt.Errorf("unknown node %q", name))
 			}
-			if slices.Contains(s.Names[:i], name) {
-				return Selector{}, fmt.Errorf("duplicate node %q", name)
-			}
+			seen[name] = true
+		}
+		if len(errs) > 0 {
+			return Selector{}, errors.Join(errs...)
 		}
 		return Selector{Names: s.Names}, nil
 	}
@@ -1113,7 +1118,11 @@ func (b *builder) parseSelector(s config.NodeSelector) (Selector, error) {
 		return Selector{All: true}, nil
 	}
 	tag, negated := strings.CutPrefix(s.Expr, "!")
-	tag = strings.TrimPrefix(tag, "tag:")
+	// All scalar selectors in v1 used to denote literal tags. An existing
+	// tag named "tag:europe" wins over the new shorthand for "europe".
+	if name, ok := strings.CutPrefix(tag, "tag:"); ok && !slices.ContainsFunc(b.f.Nodes, func(n *Node) bool { return n.HasTag(tag) }) {
+		tag = name
+	}
 	if tag == "" {
 		return Selector{}, fmt.Errorf("want tag:<name>, !tag:<name>, all or a list of nodes, got %q", s.Expr)
 	}

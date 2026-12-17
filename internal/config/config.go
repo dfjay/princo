@@ -453,7 +453,7 @@ func parse(data []byte) (*Config, *yaml.Node, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("parse princo.yaml: %w", err)
 	}
-	changed, err := upgrade(root)
+	changed, err := normalizeAliases(root)
 	if err != nil {
 		return nil, nil, err
 	}
