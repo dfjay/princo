@@ -73,7 +73,12 @@ in
     };
 
   nodes.fi =
-    { pkgs, nodes, ... }:
+    {
+      pkgs,
+      nodes,
+      lib,
+      ...
+    }:
     {
       imports = [ self.nixosModules.default ];
       services.princo = {
@@ -81,10 +86,19 @@ in
         config = fleet;
         node = "fi";
         frp.autoFirewall = true;
-        frp.firewallRefreshSeconds = 90;
+        frp.firewallRefreshSeconds = 1;
         secretsDir = "${secretsDir}";
         inherit ruleData;
       };
+      # Simulate one stalled lookup without disturbing the host resolver.
+      systemd.services.princo-frp-firewall.path = lib.mkBefore [
+        (pkgs.writeShellScriptBin "getent" ''
+          if [[ $3 == 203.0.113.7 && -e /run/slow-frp-dns ]]; then
+            exec sleep 15
+          fi
+          exec ${pkgs.getent}/bin/getent "$@"
+        '')
+      ];
       # The updater must use the actual table name, not the NixOS option key.
       networking.nftables.tables."nixos-fw".name = "test-fw";
       networking.extraHosts = ''
@@ -116,12 +130,22 @@ in
     # Refresh the same way the timer does after an address change. Existing
     # connections can continue, but the old address cannot start a new one.
     fi.succeed("systemctl is-active princo-frp-firewall.timer")
-    fi.succeed("systemctl cat princo-frp-firewall.timer | grep -F 'OnUnitInactiveSec=90s'")
+    fi.succeed("systemctl cat princo-frp-firewall.timer | grep -F 'OnUnitInactiveSec=1s'")
     machine.fail("systemctl is-active princo-frp-firewall.timer")
     machine.succeed("nc -4 -zw2 fi 7001")
     fi.wait_for_unit("princo-frps-us.service")
     fi.succeed("nft -n list set inet test-fw princo_frp6 | grep -F ' . 7001'")
     machine.fail("nc -4 -zw2 fi 7002")  # another upstream's port
+
+    # A stalled US lookup must not let DE's five-second grant expire.
+    fi.succeed("touch /run/slow-frp-dns; systemctl restart princo-frp-firewall.service --no-block")
+    fi.succeed("sleep 6")
+    machine.succeed("nc -4 -zw2 fi 7001")
+    fi.fail("nft -n list set inet test-fw princo_frp4 | grep -F ' . 7002'")
+    # Keep manual refreshes below from racing an in-flight timer activation.
+    fi.succeed("systemctl stop princo-frp-firewall.timer princo-frp-firewall.service")
+    fi.succeed("rm /run/slow-frp-dns")
+
     fi.succeed("cp /etc/hosts /tmp/original-hosts; rm /etc/hosts; grep -v de.example.com /tmp/original-hosts > /etc/hosts")
     fi.succeed("systemctl start princo-frp-firewall.service")
     fi.fail("nft -n list set inet test-fw princo_frp4 | grep -F ' . 7001'")
@@ -129,7 +153,7 @@ in
     fi.succeed("echo '192.0.2.7 de.example.com' >> /etc/hosts; systemctl start princo-frp-firewall.service")
     fi.succeed("nft -n list set inet test-fw princo_frp4 | grep -F '192.0.2.7 . 7001'")
     machine.fail("nc -4 -zw2 fi 7001")
-    fi.succeed("cp /tmp/original-hosts /etc/hosts; systemctl start princo-frp-firewall.service")
+    fi.succeed("cp /tmp/original-hosts /etc/hosts; systemctl start princo-frp-firewall.service princo-frp-firewall.timer")
     machine.succeed("nc -4 -zw2 fi 7001")
 
     machine.succeed("sing-box check -c /run/princo/files/sing-box.json")

@@ -230,6 +230,9 @@ manual rules instead. FRP still verifies the link credentials.
 The sets start empty on boot or firewall reload. By default
 `princo-frp-firewall.timer` refreshes them every minute. Set
 `services.princo.frp.firewallRefreshSeconds` to change the interval.
+The updater divides one interval equally among the upstreams for lookups,
+capped at ten seconds per upstream. A slow lookup cannot use the entire
+five-interval lifetime of another upstream's rule.
 A failed lookup removes that upstream from the next update; if the updater
 stops, entries expire after five intervals (five minutes by default).
 To refresh immediately, run `sudo systemctl start princo-frp-firewall.service`.

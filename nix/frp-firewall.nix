@@ -12,6 +12,10 @@ let
   interval = cfg.frp.firewallRefreshSeconds;
   expiry = "${toString (5 * interval)}s";
   servers = lib.filter (s: s.binary == "frps") (cfg.plan.frp or [ ]);
+  # OnUnitInactiveSec already costs one interval. Share one more between
+  # all serial lookups, leaving three for timer jitter and the nft commit.
+  lookupSeconds = lib.min 10 (1.0 * interval / lib.length servers);
+
   # These NixOS accept rules precede extraInputRules.
   opensPort =
     port: rules:
@@ -61,6 +65,9 @@ in
 
     systemd.services.princo-frp-firewall = {
       description = "Refresh princo FRP source addresses";
+      # The timer paces this oneshot. At 1s, normal refreshes can exceed
+      # systemd's default burst limit and prevent further renewals.
+      startLimitIntervalSec = lib.mkDefault 0;
       wants = [ "network-online.target" ];
       after = [
         "network-online.target"
@@ -85,7 +92,7 @@ in
         table=${lib.escapeShellArg "${table.family} ${table.name}"}
         resolve() {
           local port=$1 host=$2 records
-          if ! records=$(timeout 10s getent -- ahosts "$host"); then
+          if ! records=$(timeout --signal=KILL ${toString lookupSeconds}s getent -- ahosts "$host"); then
             echo "Cannot resolve FRP upstream $host for TCP $port" >&2
             return 0
           fi
