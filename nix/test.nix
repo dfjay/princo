@@ -15,8 +15,10 @@ let
           address: fi
           exits:
             via-de: { via: de, users: all }
+            via-us: { via: us, users: all }
           tunnels:
             de: { type: frp, listen_port: 7001, local_port: 17001 }
+            us: { type: frp, listen_port: 7002, local_port: 17002 }
     '')
   ];
   # The fixture's plaintext secrets, one file per path, as a secrets dir.
@@ -36,6 +38,7 @@ let
         done
         mkdir -p "$out/nodes/fi/frp"
         echo synthetic-fi-de > "$out/nodes/fi/frp/de"
+        echo synthetic-fi-us > "$out/nodes/fi/frp/us"
         echo 635f14d6-4f2a-48ec-bcac-766c394411ed > "$out/nodes/fi/chain"
       '';
   # Stand-ins for the preset's data, which is large.
@@ -70,18 +73,24 @@ in
     };
 
   nodes.fi =
-    { pkgs, ... }:
+    { pkgs, nodes, ... }:
     {
       imports = [ self.nixosModules.default ];
       services.princo = {
         enable = true;
         config = fleet;
         node = "fi";
+        frp.autoFirewall = true;
+        frp.firewallRefreshSeconds = 90;
         secretsDir = "${secretsDir}";
         inherit ruleData;
       };
-      # Only the private network between these two VMs admits the FRP client.
-      networking.firewall.interfaces.eth1.allowedTCPPorts = [ 7001 ];
+      # The updater must use the actual table name, not the NixOS option key.
+      networking.nftables.tables."nixos-fw".name = "test-fw";
+      networking.extraHosts = ''
+        ${nodes.machine.networking.primaryIPAddress} de.example.com
+        ${nodes.machine.networking.primaryIPv6Address} de.example.com
+      '';
       security.acme.acceptTerms = true;
       environment.systemPackages = [
         pkgs.xray
@@ -103,6 +112,25 @@ in
     # frps opens this socket only after frpc has authenticated and registered.
     fi.wait_until_succeeds("ss -Hltn 'sport = :17001' | grep -qF '127.0.0.1:17001'")
     machine.fail("nc -zw2 fi 17001")
+
+    # Refresh the same way the timer does after an address change. Existing
+    # connections can continue, but the old address cannot start a new one.
+    fi.succeed("systemctl is-active princo-frp-firewall.timer")
+    fi.succeed("systemctl cat princo-frp-firewall.timer | grep -F 'OnUnitInactiveSec=90s'")
+    machine.fail("systemctl is-active princo-frp-firewall.timer")
+    machine.succeed("nc -4 -zw2 fi 7001")
+    fi.wait_for_unit("princo-frps-us.service")
+    fi.succeed("nft -n list set inet test-fw princo_frp6 | grep -F ' . 7001'")
+    machine.fail("nc -4 -zw2 fi 7002")  # another upstream's port
+    fi.succeed("cp /etc/hosts /tmp/original-hosts; rm /etc/hosts; grep -v de.example.com /tmp/original-hosts > /etc/hosts")
+    fi.succeed("systemctl start princo-frp-firewall.service")
+    fi.fail("nft -n list set inet test-fw princo_frp4 | grep -F ' . 7001'")
+    fi.succeed("nft -n list set inet test-fw princo_frp4 | grep -F '203.0.113.7 . 7002'")
+    fi.succeed("echo '192.0.2.7 de.example.com' >> /etc/hosts; systemctl start princo-frp-firewall.service")
+    fi.succeed("nft -n list set inet test-fw princo_frp4 | grep -F '192.0.2.7 . 7001'")
+    machine.fail("nc -4 -zw2 fi 7001")
+    fi.succeed("cp /tmp/original-hosts /etc/hosts; systemctl start princo-frp-firewall.service")
+    machine.succeed("nc -4 -zw2 fi 7001")
 
     machine.succeed("sing-box check -c /run/princo/files/sing-box.json")
     machine.wait_for_open_port(443)   # nginx stream

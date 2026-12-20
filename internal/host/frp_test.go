@@ -51,11 +51,14 @@ func TestFRP(t *testing.T) {
 		if name == "relay" {
 			require.Equal(t, []int{443}, p.TCPPorts)
 			require.Equal(t, 7001, p.FRP[0].ListenPort)
+			require.Equal(t, "de.example.com", p.FRP[0].UpstreamAddress)
 			require.Equal(t, 7002, p.FRP[1].ListenPort)
+			require.Equal(t, "203.0.113.7", p.FRP[1].UpstreamAddress)
 			require.Contains(t, secretPaths(p), "nodes/relay/frp/us")
 			require.Contains(t, secretPaths(p), "nodes/relay/frp/de")
 		} else {
 			require.Equal(t, []int{443}, p.TCPPorts)
+			require.Empty(t, p.FRP[0].UpstreamAddress)
 			require.Equal(t, []string{"nodes/relay/frp/" + name}, secretPaths(p))
 		}
 	}
