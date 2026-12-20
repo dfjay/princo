@@ -18,7 +18,7 @@ Point Hysteria2, Naive and subscription domains at their serving host.
 | TCP 443 | Reality, Naive, HTTPS and passthrough. Free the port first. |
 | UDP 443 | Hysteria2 |
 | TCP 80 | HTTP-01 issuance **and renewal**; not needed for [DNS-01 or file certificates](config.md#certificates) |
-| FRP `listen_port` | Only from the upstream's egress IP. [Set this rule yourself](#reverse-tunnels). |
+| FRP `listen_port` | Only from the upstream's egress IP. [Manual or automatic on NixOS](#reverse-tunnels). |
 
 Check both host and provider firewalls. For [externally hosted client rule sets](config.md#where-profiles-get-rule-sets),
 publish the files first and run `princo rule-sets --node nl --check`.
@@ -189,8 +189,9 @@ first. SSH deployments require systemd 247+ for credentials. NixOS uses
    ```
 
 2. On `ru`, verify `princo-frps-nl.service` owns TCP 7001 (`sudo ss -ltnp`).
-   Neither backend opens it. Allow **only nl's egress IP** in the host and
-   provider firewalls. Replace this example address:
+   Allow **only nl's egress IP** in the provider and host firewalls. By
+   default neither backend opens this port. On NixOS you can [automate the
+   host rule](#automatic-frp-firewall-on-nixos). For UFW replace this example address:
 
    ```bash
    sudo ufw allow proto tcp from 203.0.113.10 to any port 7001
@@ -205,6 +206,36 @@ Rotate with `princo secret gen --force nodes/ru/frp/nl` and redeploy both
 ends. Expect a brief interruption. To switch back, remove the link from
 `tunnels`, redeploy both ends, remove the firewall rule and refresh relayed
 profiles. Server chains alone need no client changes.
+
+### Automatic FRP firewall on NixOS
+
+On the entry (`ru`), replace the manual host rules for FRP with:
+
+```nix
+services.princo.frp.autoFirewall = true;
+```
+
+This selects the NixOS nftables firewall on hosts running `frps`. Check
+for incompatible iptables `extraCommands` before switching. The module
+rejects FRP ports already open in `allowedTCPPorts` or `allowedTCPPortRanges`,
+including per-interface rules. Check custom rules and trusted interfaces
+yourself. Provider firewalls remain manual. No `princo.yaml` change is needed.
+
+Each `listen_port` admits new connections from the IPv4 and IPv6 addresses
+of **its own** upstream (`nodes.nl.address` for TCP 7001). Use this only
+if you trust the host resolver and these addresses match the upstream's
+outgoing traffic. With a CDN, shared proxy or different NAT egress, keep
+manual rules instead. FRP still verifies the link credentials.
+
+The sets start empty on boot or firewall reload. By default
+`princo-frp-firewall.timer` refreshes them every minute. Set
+`services.princo.frp.firewallRefreshSeconds` to change the interval.
+The updater divides one interval equally among the upstreams for lookups,
+capped at ten seconds per upstream. A slow lookup cannot use the entire
+five-interval lifetime of another upstream's rule.
+A failed lookup removes that upstream from the next update; if the updater
+stops, entries expire after five intervals (five minutes by default).
+To refresh immediately, run `sudo systemctl start princo-frp-firewall.service`.
 
 ## Sharing port 443
 

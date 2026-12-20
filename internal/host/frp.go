@@ -19,12 +19,13 @@ import (
 // FRPService runs one link. Separate frps instances keep a compromised
 // upstream from claiming another upstream's port or using its credentials.
 type FRPService struct {
-	Binary     string   `json:"binary"`
-	Name       string   `json:"name"`
-	Config     string   `json:"config"`
-	Files      []string `json:"files"`
-	ListenPort int      `json:"listen_port"`
-	LocalPort  int      `json:"local_port"`
+	Binary          string   `json:"binary"`
+	Name            string   `json:"name"`
+	Config          string   `json:"config"`
+	Files           []string `json:"files"`
+	ListenPort      int      `json:"listen_port"`
+	LocalPort       int      `json:"local_port"`
+	UpstreamAddress string   `json:"upstream_address,omitempty"`
 }
 
 func (s FRPService) Unit() string { return "princo-" + s.Name + ".service" }
@@ -48,6 +49,7 @@ func frpService(n *fleet.Node, t *fleet.Tunnel) FRPService {
 	s := FRPService{Binary: binary, Name: name, Config: name + ".json", ListenPort: t.ListenPort, LocalPort: t.LocalPort}
 	s.Files = []string{s.Config, name + ".crt"}
 	if n == t.Entry {
+		s.UpstreamAddress = peer.Address
 		s.Files = append(s.Files, name+".key")
 	}
 	return s

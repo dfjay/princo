@@ -215,7 +215,7 @@ nodes:
 | Field | Meaning |
 | --- | --- |
 | `type` | Required: `frp` |
-| `listen_port` | TCP on `ru`. [Allow only nl's source IP](deployment.md#reverse-tunnels). |
+| `listen_port` | TCP on `ru`. [Allow only nl's source IP](deployment.md#reverse-tunnels), optionally [from DNS on NixOS](deployment.md#automatic-frp-firewall-on-nixos). |
 | `local_port` | TCP on `127.0.0.1`. Never expose it. Default: stable hash of both names in 10000–29999. |
 
 Ports on an entry must be distinct, 1024–65535 excluding 8443–8447.

@@ -285,6 +285,8 @@ let
     };
 in
 {
+  imports = [ ./frp-firewall.nix ];
+
   options.services.princo = {
     enable = lib.mkEnableOption "a node of a princo VPN fleet";
 
