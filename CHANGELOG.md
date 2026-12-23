@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0](https://github.com/dfjay/princo/compare/v0.8.0...v0.9.0) (2026-12-23)
+
+
+### Features
+
+* automate source-specific FRP firewall rules on NixOS ([#79](https://github.com/dfjay/princo/issues/79)) ([f06879e](https://github.com/dfjay/princo/commit/f06879ec7d5da20aec8f03857f787e840d3f32ab))
+
 ## [0.8.0](https://github.com/dfjay/princo/compare/v0.7.0...v0.8.0) (2026-12-17)
 
 
