@@ -29,6 +29,8 @@
 
   vendorHash = "sha256-pPh8b+nWYswERCulQdbvSG0u5MOJN3E/xVwCy2wzFxs=";
 
+  __darwinAllowLocalNetworking = true;
+
   ldflags = [
     "-s"
     "-w"
