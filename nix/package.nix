@@ -27,7 +27,7 @@
   # Repository tooling, not part of princo.
   excludedPackages = [ "internal/tools" ];
 
-  vendorHash = "sha256-pPh8b+nWYswERCulQdbvSG0u5MOJN3E/xVwCy2wzFxs=";
+  vendorHash = "sha256-HPFQH3FewB4g9xbvIfv4AOUwr3P1wqNVdUSmaqz5o28=";
 
   __darwinAllowLocalNetworking = true;
 
